@@ -120,7 +120,7 @@ test('the package lists every built site file, and headers.json matches the serv
     cwd: root,
   });
   const packed = JSON.parse(stdout);
-  const row = Array.isArray(packed) ? packed[0] : packed;
+  const row = Array.isArray(packed) ? packed[0] : 'files' in packed ? packed : packed[pkg.name];
   const listed = new Set(row.files.map((file) => (typeof file === 'string' ? file : file.path)));
   const siteFiles = await filesUnder(site);
   for (const rel of siteFiles) assert.ok(listed.has(`dist/site/${rel}`), rel);
