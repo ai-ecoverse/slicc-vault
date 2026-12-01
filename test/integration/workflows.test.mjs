@@ -83,6 +83,12 @@ test('CI is the shared pipeline at the slicc-shared-web version in package.json'
   assert.doesNotMatch(JSON.stringify(pkg), /playwright|xvfb/);
 });
 
+test('the test jobs run on Node 26, since the integration tests run slicc-kernel, which needs it, and the release job on the pipeline default release-node-version', async () => {
+  const { ci: job } = (await named('ci.yml')).jobs;
+  assert.equal(job.with['node-version'], '26');
+  assert.equal(job.with['release-node-version'], undefined);
+});
+
 test('no workflow names a self-hosted runner label', async () => {
   const names = (await readdir(dir)).filter((name) => /\.ya?ml$/.test(name));
   for (const name of names) {
