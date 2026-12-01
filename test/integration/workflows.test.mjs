@@ -66,6 +66,8 @@ test('CI is the shared pipeline at the slicc-shared-web version in package.json'
   assert.equal(job.uses, `ai-ecoverse/slicc-shared-web/.github/workflows/pipeline.yml@v${version}`);
   assert.equal(job.secrets, 'inherit');
   assert.equal(job.with['runs-on'], undefined);
+  assert.equal(job.with['node-version'], undefined);
+  assert.equal(job.with['release-node-version'], undefined);
   assert.equal(job.with['test-glob'], 'test/integration/*.test.mjs');
   assert.match(pkg.scripts.test, /'test\/integration\/\*\.test\.mjs'/);
   assert.deepEqual(ci.permissions, {
