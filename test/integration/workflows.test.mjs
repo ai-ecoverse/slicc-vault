@@ -66,8 +66,6 @@ test('CI is the shared pipeline at the slicc-shared-web version in package.json'
   assert.equal(job.uses, `ai-ecoverse/slicc-shared-web/.github/workflows/pipeline.yml@v${version}`);
   assert.equal(job.secrets, 'inherit');
   assert.equal(job.with['runs-on'], undefined);
-  assert.equal(job.with['node-version'], undefined);
-  assert.equal(job.with['release-node-version'], undefined);
   assert.equal(job.with['test-glob'], 'test/integration/*.test.mjs');
   assert.match(pkg.scripts.test, /'test\/integration\/\*\.test\.mjs'/);
   assert.deepEqual(ci.permissions, {
@@ -83,6 +81,12 @@ test('CI is the shared pipeline at the slicc-shared-web version in package.json'
   assert.equal(pkg.fledgling.workflow, 'ci.yml');
   assert.match(pkg.scripts.pretest, /slicc-cdp install-browser/);
   assert.doesNotMatch(JSON.stringify(pkg), /playwright|xvfb/);
+});
+
+test('the test jobs run on Node 26, since the integration tests run slicc-kernel, which needs it, and the release job on the pipeline default release-node-version', async () => {
+  const { ci: job } = (await named('ci.yml')).jobs;
+  assert.equal(job.with['node-version'], '26');
+  assert.equal(job.with['release-node-version'], undefined);
 });
 
 test('no workflow names a self-hosted runner label', async () => {
