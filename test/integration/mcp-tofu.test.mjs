@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
+import { browser } from './browser.mjs';
 import { setup } from './setup.mjs';
 
-const { embedder, served } = await setup();
+const { chrome, embedder, served } = await setup();
+const cdp = await browser(chrome);
+after(() => cdp.close());
 
 const TOKEN = 'fake-notes-mcp-0501';
 const OWNER = { pid: 9, ppid: 1, uid: 1000, gid: 1000, tag: 'cone', users: 'enforce' };
@@ -606,4 +609,136 @@ test('forward scrubs the record name from an MCP refusal when it holds a value',
   const { refused } = (await kernel(inside)).reply;
   assert.equal(refused.cause, 'mcp-server');
   assert.equal(refused.reason, `${placeholder} isn't a credential of the MCP server notes`);
+});
+
+const NOTES2 = 'https://notes2.example.com/mcp';
+
+async function dropped(page) {
+  const entry = { server: 'notes', url: NOTES2 };
+  assert.equal((await pageCall(page, 'endpoints', { mcp: [entry] })).ok, true);
+  assert.equal((await pageCall(page, 'endpoints', { remove: { mcp: [entry] } })).ok, true);
+}
+
+async function outstanding(page, placeholder, land) {
+  const opened = await page.evaluate((f) => window.harness.open(f), {
+    head: {
+      method: 'POST',
+      url: `${NOTES}/call`,
+      headers: [['Authorization', `Bearer ${placeholder}`]],
+    },
+    owner: OWNER,
+    exit: 'page',
+    bodyPresent: false,
+    rawTraits: { manualRedirects: true },
+  });
+  assert.equal(opened.mode, 'mcp');
+  await land();
+  const head = { op: 'response', status: 200, statusText: '', url: `${NOTES}/call`, headers: [] };
+  for (const step of [head, { op: 'end' }]) {
+    await page.evaluate((s) => window.harness.post(s), step);
+  }
+  await page.until(() => window.harness.opened.parts.some((part) => part.op === 'end'));
+  const parts = await page.evaluate(() => window.harness.opened.parts);
+  assert.equal(parts.find((part) => part.op === 'response')?.status, 200);
+}
+
+const shownPin = async (page) => {
+  const { list } = await pageCall(page, 'list');
+  const view = list.secrets.find((r) => r.name === marker.name);
+  return [view.url, view.pinned];
+};
+
+test('NEGATIVE a first-use forward whose server the page registers and drops before its 2xx never pins', async (t) => {
+  const { page, ask, token } = await ready(t);
+  await ask('endpoints', { mcp: [{ server: 'notes', url: NOTES }] });
+  await outstanding(page, token.placeholder, () => dropped(page));
+  assert.deepEqual(await pins(page), []);
+  assert.deepEqual(await shownPin(page), [undefined, undefined]);
+  const later = await ask('mcp', { server: 'notes', request: call(NOTES, token.placeholder) });
+  assert.match(later.error.message, /NOTES_MCP isn't a credential of notes/);
+  assert.ok(!JSON.stringify(later).includes(TOKEN));
+});
+
+test('NEGATIVE a first-use forward whose token is rotated, or removed and restored, before its 2xx never pins', async (t) => {
+  const { page, ask, token } = await ready(t);
+  await ask('endpoints', { mcp: [{ server: 'notes', url: NOTES }] });
+  const rotated = 'fake-notes-rotated-0518';
+  await outstanding(page, token.placeholder, () =>
+    pageCall(page, 'put', { ...marker, value: rotated })
+  );
+  assert.deepEqual(await pins(page), []);
+  await outstanding(page, token.placeholder, async () => {
+    await pageCall(page, 'remove', { kind: 'mcp', name: marker.name });
+    await pageCall(page, 'restore', { kind: 'mcp', name: marker.name });
+  });
+  assert.deepEqual(await pins(page), []);
+  assert.deepEqual(await shownPin(page), [undefined, undefined]);
+  const first = await ask('mcp', { server: 'notes', request: call(NOTES, token.placeholder) });
+  assert.deepEqual(first.request.headers, [['authorization', `Bearer ${rotated}`]]);
+  assert.deepEqual(
+    (await pins(page)).map((entry) => entry.pinned),
+    [{ name: marker.name, server: 'notes', host: 'notes.example.com' }]
+  );
+});
+
+function gateBeforePin() {
+  const decrypt = SubtleCrypto.prototype.decrypt;
+  const get = IDBObjectStore.prototype.get;
+  const complete = Object.getOwnPropertyDescriptor(IDBTransaction.prototype, 'oncomplete');
+  let step = 0;
+  window.landed = new Promise((resolve) => {
+    window.release = resolve;
+  });
+  SubtleCrypto.prototype.decrypt = function counted(...args) {
+    if (step === 0) step = 1;
+    return decrypt.apply(this, args);
+  };
+  IDBObjectStore.prototype.get = function watched(key) {
+    const tx = this.transaction;
+    const meta = tx.mode === 'readonly' && [...tx.objectStoreNames].join() === 'meta';
+    const read = meta ? String(key) : '';
+    if (step === 1 && read.startsWith('endpoints:')) step = 2;
+    else if (step === 2 && read.startsWith('scrub:')) {
+      step = 3;
+      window.gate = tx;
+    }
+    return get.call(this, key);
+  };
+  Object.defineProperty(IDBTransaction.prototype, 'oncomplete', {
+    set(handler) {
+      const late = (event) => {
+        if (window.gate !== this) return handler.call(this, event);
+        window.held = true;
+        window.landed.then(() => handler.call(this, event));
+      };
+      complete.set.call(this, handler ? late : handler);
+    },
+    get() {
+      return complete.get.call(this);
+    },
+  });
+}
+
+test('NEGATIVE an mcp first fill whose server the page registers and drops before the pin never pins', async (t) => {
+  const { page, ask, token } = await ready(t);
+  await ask('endpoints', { mcp: [{ server: 'notes', url: NOTES }] });
+  const frame = await cdp.target(new RegExp(`^${served.vault}/$`));
+  await frame.evaluate(gateBeforePin);
+  await page.evaluate(
+    (request) => {
+      window.pending = window.harness.ask('mcp', { server: 'notes', request });
+    },
+    call(NOTES, token.placeholder)
+  );
+  await frame.until(() => window.held === true);
+  await dropped(page);
+  await frame.evaluate(() => window.release());
+  const raced = await page.evaluate(() => window.pending);
+  assert.equal(raced.error?.code, 'EAGAIN');
+  assert.equal(raced.request, undefined);
+  assert.deepEqual(await pins(page), []);
+  assert.deepEqual(await shownPin(page), [undefined, undefined]);
+  const later = await ask('mcp', { server: 'notes', request: call(NOTES, token.placeholder) });
+  assert.match(later.error.message, /NOTES_MCP isn't a credential of notes/);
+  assert.ok(!JSON.stringify(later).includes(TOKEN));
 });

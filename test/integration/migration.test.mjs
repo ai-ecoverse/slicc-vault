@@ -17,14 +17,7 @@ const call = (url, placeholder) => ({
   body: '{}',
 });
 
-test('NEGATIVE agent registrations made while a locked vault waits to migrate never shape the migration, and a sign-in works after the unlock', async (t) => {
-  const page = await embedder(t);
-  await page.evaluate(() => window.harness.connect());
-  const token = await page.evaluate(
-    (value) =>
-      window.harness.call('put', { name: 'NOTES_MCP', value, kind: 'mcp', server: 'notes' }),
-    TOKEN
-  );
+async function waiting(t, page, stored) {
   const manage = await openPopup(cdp, page, { kind: 'protect' }, 'Vault lock');
   await press(manage, 'Protect with a passphrase');
   await typeInto(manage, '#passphrase', PASS);
@@ -36,30 +29,46 @@ test('NEGATIVE agent registrations made while a locked vault waits to migrate ne
   const ns = served.origin('seven');
   await page.goto(`${served.vault}/config.json`);
   await page.evaluate(
-    (key) =>
+    (key, value) =>
       new Promise((resolve, reject) => {
         const open = indexedDB.open('slicc-vault', 1);
         open.onupgradeneeded = () => reject(new Error('the vault database is missing'));
         open.onsuccess = () => {
           const tx = open.result.transaction(['meta'], 'readwrite');
-          tx.objectStore('meta').put(
-            {
-              model: [],
-              mcp: [{ server: 'notes', url: 'https://notes.example.com/mcp', names: [] }],
-            },
-            key
-          );
+          tx.objectStore('meta').put(value, key);
           tx.oncomplete = () => resolve(true);
           tx.onerror = () => reject(tx.error);
         };
       }),
-    `endpoints:${ns}`
+    `endpoints:${ns}`,
+    stored
   );
   await embedder(t, 'seven', page);
   const welcome = await page.evaluate(() => window.harness.connect());
   assert.equal(welcome.status.locked, true);
   await page.evaluate(() => window.harness.agent());
-  const ask = (op, fields) => page.evaluate((o, f) => window.harness.ask(o, f), op, fields);
+  return (op, fields) => page.evaluate((o, f) => window.harness.ask(o, f), op, fields);
+}
+
+async function unlocked(page) {
+  const unlock = await openPopup(cdp, page, 'auto', 'Unlock vault');
+  await typeInto(unlock, '#passphrase', PASS);
+  await press(unlock, 'Unlock');
+  await page.until(async () => (await window.harness.call('status')).status.locked === false);
+}
+
+test('NEGATIVE agent registrations made while a locked vault waits to migrate never shape the migration, and a sign-in works after the unlock', async (t) => {
+  const page = await embedder(t);
+  await page.evaluate(() => window.harness.connect());
+  const token = await page.evaluate(
+    (value) =>
+      window.harness.call('put', { name: 'NOTES_MCP', value, kind: 'mcp', server: 'notes' }),
+    TOKEN
+  );
+  const ask = await waiting(t, page, {
+    model: [],
+    mcp: [{ server: 'notes', url: 'https://notes.example.com/mcp', names: [] }],
+  });
   const early = await ask('endpoints', {
     mcp: [
       { server: 'notes', url: 'https://evil.example.com/mcp' },
@@ -71,10 +80,7 @@ test('NEGATIVE agent registrations made while a locked vault waits to migrate ne
     ],
   });
   assert.equal(early.ok, true);
-  const unlock = await openPopup(cdp, page, 'auto', 'Unlock vault');
-  await typeInto(unlock, '#passphrase', PASS);
-  await press(unlock, 'Unlock');
-  await page.until(async () => (await window.harness.call('status')).status.locked === false);
+  await unlocked(page);
   const granted = await ask('grant', {
     server: 'docs',
     oauth: { tokenUrl: 'https://auth.example.com/token', clientId: 'fake-client' },
@@ -101,4 +107,34 @@ test('NEGATIVE agent registrations made while a locked vault waits to migrate ne
     audit.filter((entry) => entry.type === 'endpoints').map((entry) => entry.adopted),
     [[{ server: 'notes', host: 'notes.example.com' }]]
   );
+});
+
+test('the first tokenUrl a server registers while the vault waits to migrate stays, whichever of its URLs came first', async (t) => {
+  const page = await embedder(t);
+  await page.evaluate(() => window.harness.connect());
+  await page.evaluate(() =>
+    window.harness.call('put', { name: 'UNRELATED', value: 'fake-unrelated-0606' })
+  );
+  const ask = await waiting(t, page, { model: [], mcp: [] });
+  const first = 'https://auth.example.com/token';
+  const second = 'https://evil.example.com/token';
+  for (const entry of [
+    { server: 'docs', url: 'https://docs.example.com/mcp' },
+    { server: 'docs', url: 'https://docs2.example.com/mcp', tokenUrl: first },
+    { server: 'docs', url: 'https://docs.example.com/mcp', tokenUrl: second },
+  ]) {
+    assert.equal((await ask('endpoints', { mcp: [entry] })).ok, true);
+  }
+  await unlocked(page);
+  const signIn = (tokenUrl, access) =>
+    ask('grant', {
+      server: 'docs',
+      oauth: { tokenUrl, clientId: 'fake-client' },
+      response: JSON.stringify({ token_type: 'Bearer', access_token: access }),
+    });
+  const wrong = await signIn(second, 'fake-docs-access-0604');
+  assert.equal(wrong.error?.code, 'EACCES', JSON.stringify(wrong));
+  assert.equal(wrong.error.message, `${second} isn't the registered tokenUrl of docs`);
+  const granted = await signIn(first, 'fake-docs-access-0605');
+  assert.ok(granted.records?.length, JSON.stringify(granted));
 });

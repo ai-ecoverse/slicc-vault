@@ -16,7 +16,7 @@ import {
   parseConfig,
   parseExtra,
 } from './policy.ts';
-import { audit, NAME, PROVIDER, removed, type VaultRecord } from './records.ts';
+import { audit, NAME, PROVIDER, removed, sameRecord, type VaultRecord } from './records.ts';
 import {
   servers as allServers,
   type Custom,
@@ -33,6 +33,7 @@ import {
   pageServer,
   patterns,
   type Registered,
+  tofu,
   under,
 } from './refusal.ts';
 
@@ -108,15 +109,22 @@ function serversOf(value: unknown): McpServer[] {
   });
 }
 
-function mergeServers(stored: McpServer[], given: McpServer[], all: McpServer[]): McpServer[] {
-  const byUrl = new Map(stored.map((server) => [`${server.server} ${server.url}`, server]));
-  const firstToken = new Map<string, string>();
-  for (const entry of [...all, ...given]) {
-    if (entry.tokenUrl && !firstToken.has(entry.server))
-      firstToken.set(entry.server, entry.tokenUrl);
+function firstTokens(entries: McpServer[]): Map<string, string> {
+  const first = new Map<string, string>();
+  for (const entry of entries) {
+    if (entry.tokenUrl && !first.has(entry.server)) first.set(entry.server, entry.tokenUrl);
   }
+  return first;
+}
+
+function mergeServers(
+  stored: McpServer[],
+  given: McpServer[],
+  first = new Map<string, string>()
+): McpServer[] {
+  const byUrl = new Map(stored.map((server) => [`${server.server} ${server.url}`, server]));
   for (const entry of given) {
-    const token = firstToken.get(entry.server);
+    const token = first.get(entry.server);
     const server = token ? { ...entry, tokenUrl: token } : entry;
     const key = `${server.server} ${server.url}`;
     const known = byUrl.get(key);
@@ -318,7 +326,8 @@ export function register(
       else delete out.tokenUrl;
       return out;
     };
-    const merged = mergeServers(prior, mcps, allServers(before)).map(keep);
+    const first = firstTokens([...allServers(before), ...prior, ...mcps]);
+    const merged = mergeServers(prior, mcps, first).map(keep);
     const registered = {
       ...before,
       ...(before === NO_ENDPOINTS ? { migrated: true } : {}),
@@ -384,7 +393,7 @@ export function registerPage(
   return transact(db, ['meta', 'records', 'audit'], 'readwrite', async (tx) => {
     const before = await stored(tx, ns);
     const page = before.page ?? NO_PAGE;
-    const mcpNext = mergeServers(page.mcp, mcps, page.mcp);
+    const mcpNext = mergeServers(page.mcp, mcps, firstTokens([...page.mcp, ...mcps]));
     const custom = await customFor(tx, ns, models.bound);
     const byKey = new Map([...page.custom, ...custom].map((c) => [`${c.name} ${c.url}`, c]));
     const next = {
@@ -419,23 +428,28 @@ export type Clean = (text: string) => string;
 export function pin(
   db: IDBDatabase,
   ns: string,
-  names: string[],
+  filled: VaultRecord[],
   server: McpServer,
   now: number,
   clean: Clean
 ): Promise<{ pinned: number; elsewhere: string[] }> {
   const url = new URL(server.url).href;
-  return transact(db, ['records', 'audit'], 'readwrite', async (tx) => {
+  return transact(db, ['meta', 'records', 'audit'], 'readwrite', async (tx) => {
+    const registered = await endpointsIn(tx, ns);
+    const entry = registered.mcp.find((e) => e.server === server.server && e.url === server.url);
     const store = tx.objectStore('records');
     let pinned = 0;
     const elsewhere: string[] = [];
-    for (const name of names) {
+    for (const was of filled) {
+      const { name } = was;
       const record = (await request(store.get([ns, 'mcp', name]))) as VaultRecord | undefined;
       if (!record || removed(record)) continue;
       if (record.url !== undefined) {
         if (record.url !== url) elsewhere.push(name);
         continue;
       }
+      const same = sameRecord(was, record) && record.unpins === was.unpins;
+      if (!same || !entry || !tofu(registered, entry, record)) continue;
       await request(store.put({ ...record, url, pinned: true }));
       const host = clean(new URL(url).hostname);
       await audit(tx, ns, {
@@ -490,9 +504,14 @@ export function migrate(db: IDBDatabase, ns: string, now: number, clean: Clean):
       (name) => !adopted.some((server) => server.server === name)
     );
     const kept = before.mcp.filter((server) => !adopted.includes(server));
+    const later = before.later ?? [];
+    const first = firstTokens([...kept, ...later]);
+    const replayed = later.map((entry) =>
+      entry.tokenUrl ? { ...entry, tokenUrl: first.get(entry.server) as string } : entry
+    );
     const next: Registered = {
       ...before,
-      mcp: mergeServers(kept, before.later ?? [], kept),
+      mcp: mergeServers(kept, replayed),
       page: {
         ...page,
         mcp: [...page.mcp, ...adopted.map(({ server, url }) => ({ server, url, names: [] }))],

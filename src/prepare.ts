@@ -439,11 +439,10 @@ export class Preparer {
         if (!fresh.length) return;
         const scrubber = await this.scrubber();
         const clean = (text: string) => scrubber.text(text).text;
-        const names = fresh.map((r) => r.name);
         const done = await pin(
           this.vault.db,
           this.ns,
-          names,
+          fresh,
           entry as McpServer,
           this.vault.now(),
           clean
