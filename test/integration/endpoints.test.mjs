@@ -74,13 +74,15 @@ test("NEGATIVE exfiltration: an agent's { provider, url } never sends that provi
 
 test("a provider's custom base URL comes only from the page, and Adobe's proxy is built in", async (t) => {
   const { page, ask, openai, adobe } = await ready(t);
-  const proxy = await ask('model', {
-    provider: 'adobe',
-    request: req('https://adobe-llm-proxy.paolo-moz.workers.dev/v1/messages', [
-      ['authorization', `Bearer ${adobe.placeholder}`],
-    ]),
-  });
-  assert.deepEqual(proxy.request.headers, [['authorization', `Bearer ${ADOBE_KEY}`]]);
+  for (const host of ['presto.aem.new', 'adobe-llm-proxy.paolo-moz.workers.dev']) {
+    const proxy = await ask('model', {
+      provider: 'adobe',
+      request: req(`https://${host}/v1/messages`, [
+        ['authorization', `Bearer ${adobe.placeholder}`],
+      ]),
+    });
+    assert.deepEqual(proxy.request.headers, [['authorization', `Bearer ${ADOBE_KEY}`]]);
+  }
   const gateway = 'https://gateway.example.com/openai';
   const before = await ask('model', {
     provider: 'openai',

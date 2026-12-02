@@ -15,6 +15,7 @@ const EXTRA = [
   ['https://bedrock-runtime-fips.{region}.amazonaws.com', 'amazon-bedrock'],
   ['https://{AZURE_OPENAI_RESOURCE_NAME}.openai.azure.com', 'azure'],
   ['https://{AZURE_OPENAI_RESOURCE_NAME}.services.ai.azure.com', 'azure'],
+  ['https://presto.aem.new', 'adobe'],
   ['https://adobe-llm-proxy.paolo-moz.workers.dev', 'adobe'],
   ['https://api.business.githubcopilot.com', 'github-copilot'],
   ['https://api.enterprise.githubcopilot.com', 'github-copilot'],
