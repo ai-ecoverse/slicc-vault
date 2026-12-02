@@ -343,7 +343,8 @@ export async function forward(
   const clean = (text: string) => scrubber.text(text).text;
   const succeeded = () => {
     if (!filled.length) return;
-    void pin(vault.db, ns, filled, server as McpServer, vault.now(), clean).then((done) =>
+    const at = [prepared.head.url];
+    void pin(vault.db, ns, filled, server as McpServer, at, vault.now(), clean).then((done) =>
       done.pinned ? vault.changed(ns, ['secrets', 'audit']) : undefined
     );
   };

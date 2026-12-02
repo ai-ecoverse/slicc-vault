@@ -50,6 +50,110 @@ async function waiting(t, page, stored) {
   return (op, fields) => page.evaluate((o, f) => window.harness.ask(o, f), op, fields);
 }
 
+async function pending(t, mcp, later = []) {
+  const page = await embedder(t);
+  await page.evaluate(() => window.harness.connect());
+  await page.evaluate(() => window.harness.agent());
+  const frame = await cdp.target(new RegExp(`^${served.vault}/$`));
+  const endpoints = (value) =>
+    frame.evaluate(
+      (key, value) =>
+        new Promise((resolve, reject) => {
+          const open = indexedDB.open('slicc-vault', 1);
+          open.onerror = () => reject(open.error);
+          open.onsuccess = () => {
+            const db = open.result;
+            const tx = db.transaction('meta', value ? 'readwrite' : 'readonly');
+            const meta = tx.objectStore('meta');
+            if (value) meta.put(value, key);
+            const stored = meta.get(key);
+            tx.oncomplete = () => {
+              db.close();
+              resolve(stored.result);
+            };
+            tx.onabort = () => {
+              db.close();
+              reject(tx.error);
+            };
+          };
+        }),
+      `endpoints:${served.origin('seven')}`,
+      value
+    );
+  await endpoints({ model: [], mcp, later });
+  const ask = (op, fields) => page.evaluate((o, f) => window.harness.ask(o, f), op, fields);
+  const owner = (op, fields) => page.evaluate((o, f) => window.harness.call(o, f), op, fields);
+  const add = (entry) => ask('endpoints', { mcp: [entry] });
+  const grant = (tokenUrl, server = 'docs') =>
+    ask('grant', {
+      server,
+      oauth: { tokenUrl, clientId: 'fixture-client' },
+      response: JSON.stringify({ token_type: 'Bearer', access_token: 'fixture-access-0610' }),
+    });
+  return { endpoints, ask, owner, add, grant };
+}
+
+const A = 'https://docs.example.com/mcp';
+const B = 'https://docs2.example.com/mcp';
+const T1 = 'https://auth.example.com/token';
+const T2 = 'https://other.example.com/token';
+
+test('deferred registrations keep the first accepted token URL, not a withheld proposal, without copying it onto a bare base', async (t) => {
+  const { add, grant, owner, endpoints } = await pending(t, []);
+  const record = { name: 'DOCS_MCP', kind: 'mcp' };
+  assert.ok((await owner('put', { ...record, value: TOKEN, server: 'docs' })).placeholder);
+  await add({ server: 'docs', url: A, tokenUrl: T2 });
+  await owner('remove', record);
+  await add({ server: 'docs', url: A, tokenUrl: T1 });
+  await owner('restore', record);
+  await add({ server: 'docs', url: B, tokenUrl: T2 });
+  assert.ok((await grant(T1)).records?.length);
+  const stored = await endpoints();
+  assert.equal(stored.migrated, true);
+  assert.deepEqual(
+    stored.mcp.find((s) => s.url === B),
+    { server: 'docs', url: B, names: [] }
+  );
+});
+
+test('an ambiguous old queue without an older authoritative token URL keeps none until a new registration', async (t) => {
+  const { add, grant, endpoints } = await pending(
+    t,
+    [],
+    [
+      { server: 'docs', url: A, names: [], tokenUrl: T2 },
+      { server: 'docs', url: B, names: [], tokenUrl: T1 },
+    ]
+  );
+  for (const tokenUrl of [T2, T1]) assert.equal((await grant(tokenUrl)).error?.code, 'EACCES');
+  assert.deepEqual(
+    (await endpoints()).mcp.map((s) => s.tokenUrl),
+    [undefined, undefined]
+  );
+  await add({ server: 'docs', url: A, tokenUrl: T1 });
+  assert.ok((await grant(T1)).records?.length);
+});
+
+test('the upgrade holds rather than adopts a wildcard spelled as an encoded host label', async (t) => {
+  const { owner, ask, endpoints } = await pending(t, [
+    { server: 'docs', url: 'https://%2A.example.com/mcp', names: [] },
+  ]);
+  await owner('put', { kind: 'mcp', name: 'DOCS_MCP', value: TOKEN, server: 'docs' });
+  await ask('mcp', { server: 'docs', request: { method: 'GET', url: A, headers: [] } });
+  const stored = await endpoints();
+  assert.deepEqual(stored.held, ['docs']);
+  assert.deepEqual(stored.page.mcp, []);
+});
+
+test('agent registrations preserve distinct server and URL tuples across migration', async (t) => {
+  const { add, grant } = await pending(t, []);
+  await add({ server: 'docs ', url: A });
+  await add({ server: 'docs ', url: B, tokenUrl: T1 });
+  await add({ server: 'docs', url: ` ${A}`, tokenUrl: T2 });
+  assert.ok((await grant(T2, 'docs')).records?.length);
+  assert.equal((await grant(T2, 'docs ')).error?.code, 'EACCES');
+});
+
 async function unlocked(page) {
   const unlock = await openPopup(cdp, page, 'auto', 'Unlock vault');
   await typeInto(unlock, '#passphrase', PASS);

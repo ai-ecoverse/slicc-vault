@@ -681,6 +681,129 @@ test('NEGATIVE a first-use forward whose token is rotated, or removed and restor
   );
 });
 
+test('NEGATIVE a server with an encoded wildcard host is not a first-use destination', async (t) => {
+  const { page, ask, token } = await ready(t);
+  const url = 'https://%2A.example.com/mcp';
+  assert.equal((await ask('endpoints', { mcp: [{ server: 'notes', url }] })).ok, true);
+  const result = await ask('mcp', { server: 'notes', request: call(url, token.placeholder) });
+  assert.equal(result.error?.code, 'EACCES');
+  assert.deepEqual(await pins(page), []);
+});
+
+test('NEGATIVE a model base added before the first forward 2xx precludes its pin', async (t) => {
+  const { page, ask, token } = await ready(t);
+  await ask('endpoints', { mcp: [{ server: 'notes', url: NOTES }] });
+  await outstanding(page, token.placeholder, async () => {
+    assert.equal((await pageCall(page, 'endpoints', { model: [NOTES] })).ok, true);
+  });
+  assert.deepEqual(await pins(page), []);
+  assert.deepEqual(await shownPin(page), [undefined, undefined]);
+});
+
+test('NEGATIVE a first forward 2xx does not reinstate a pin cleared since the head', async (t) => {
+  const { page, ask, token } = await ready(t);
+  await ask('endpoints', { mcp: [{ server: 'notes', url: NOTES }] });
+  await outstanding(page, token.placeholder, async () => {
+    assert.ok(
+      (await ask('mcp', { server: 'notes', request: call(NOTES, token.placeholder) })).request
+    );
+    assert.equal((await pageCall(page, 'endpoints', { unpin: [marker.name] })).ok, true);
+  });
+  assert.equal((await pins(page)).filter((entry) => entry.pinned).length, 1);
+  assert.deepEqual(await shownPin(page), [undefined, undefined]);
+});
+
+test('a first fill after a refresh pins the revision that supplied the head', async (t) => {
+  const { page, ask } = await ready(t);
+  await ask('endpoints', { mcp: [{ server: 'notes', url: NOTES }] });
+  const source = 'oauth:fixture';
+  assert.ok(
+    (
+      await pageCall(page, 'seal', {
+        name: 'FIRST_GRANT',
+        value: 'fixture-grant-0520',
+        kind: 'grant',
+        source,
+        oauth: { tokenUrl: OKTA, clientId: 'fixture-client' },
+      })
+    ).placeholder
+  );
+  const { placeholder } = await pageCall(page, 'seal', {
+    ...marker,
+    source,
+    refresh: 'FIRST_GRANT',
+    expiresAt: 1,
+  });
+  const next = 'fixture-access-0521';
+  await page.evaluate((value) => {
+    window.harness.egress.answer = {
+      status: 200,
+      headers: [],
+      body: JSON.stringify({
+        token_type: 'Bearer',
+        access_token: value,
+        expires_in: 3600,
+      }),
+    };
+  }, next);
+  const sent = await ask('mcp', { server: 'notes', request: call(NOTES, placeholder) });
+  assert.deepEqual(sent.request?.headers, [['authorization', `Bearer ${next}`]]);
+  assert.deepEqual(await shownPin(page), [NOTES, true]);
+});
+
+test('the page cannot create a URL-less process MCP record', async (t) => {
+  const { page } = await ready(t);
+  const refused = await pageCall(page, 'seal', {
+    ...marker,
+    name: 'FIXTURE_BRIDGE',
+    source: 'process',
+  });
+  assert.equal(refused.error?.code, 'EINVAL');
+  const { list } = await pageCall(page, 'list');
+  assert.ok(!list.secrets.some((r) => r.name === 'FIXTURE_BRIDGE'));
+});
+
+test('page MCP removals match both server and URL strings, including adjoining spaces', async (t) => {
+  const { page, ask } = await ready(t);
+  const mcp = [{ server: 'notes ', url: NOTES, tokenUrl: OKTA }];
+  assert.equal((await pageCall(page, 'endpoints', { mcp })).ok, true);
+  assert.equal(
+    (
+      await pageCall(page, 'endpoints', {
+        remove: { mcp: [{ server: 'notes', url: ` ${NOTES}` }] },
+      })
+    ).ok,
+    true
+  );
+  assert.ok(
+    (
+      await ask('grant', {
+        server: 'notes ',
+        oauth: { tokenUrl: OKTA, clientId: 'fixture' },
+        response: JSON.stringify({ token_type: 'Bearer', access_token: 'fixture-access-0523' }),
+      })
+    ).records?.length
+  );
+});
+
+test('the final agent check uses a pin another request committed since the fill', async (t) => {
+  const { page, ask, token } = await ready(t);
+  await ask('endpoints', { mcp: [{ server: 'notes', url: NOTES }] });
+  await pageCall(page, 'endpoints', {
+    mcp: [{ server: 'wiki', url: NOTES2, names: [marker.name] }],
+  });
+  const raced = await gatedMcp(
+    page,
+    { server: 'wiki', request: call(NOTES2, token.placeholder) },
+    async () => {
+      await outstanding(page, token.placeholder, async () => {});
+      assert.deepEqual(await shownPin(page), [NOTES, true]);
+    }
+  );
+  assert.equal(raced.error?.code, 'EAGAIN');
+  assert.equal(raced.request, undefined);
+});
+
 function gateBeforePin() {
   const decrypt = SubtleCrypto.prototype.decrypt;
   const get = IDBObjectStore.prototype.get;
@@ -719,24 +842,32 @@ function gateBeforePin() {
   });
 }
 
+async function gatedMcp(page, fields, land) {
+  const frame = await cdp.target(new RegExp(`^${served.vault}/$`));
+  await frame.evaluate(gateBeforePin);
+  await page.evaluate((fields) => {
+    window.pending = window.harness.ask('mcp', fields);
+  }, fields);
+  await frame.until(() => window.held === true);
+  try {
+    await land();
+  } finally {
+    await frame.evaluate(() => window.release());
+  }
+  return page.evaluate(() => window.pending);
+}
+
 test('NEGATIVE an mcp first fill whose server the page registers and drops before the pin never pins', async (t) => {
   const { page, ask, token } = await ready(t);
   await ask('endpoints', { mcp: [{ server: 'notes', url: NOTES }] });
-  const frame = await cdp.target(new RegExp(`^${served.vault}/$`));
-  await frame.evaluate(gateBeforePin);
-  await page.evaluate(
-    (request) => {
-      window.pending = window.harness.ask('mcp', { server: 'notes', request });
-    },
-    call(NOTES, token.placeholder)
+  const raced = await gatedMcp(
+    page,
+    { server: 'notes', request: call(NOTES, token.placeholder) },
+    () => dropped(page)
   );
-  await frame.until(() => window.held === true);
-  await dropped(page);
-  await frame.evaluate(() => window.release());
-  const raced = await page.evaluate(() => window.pending);
+  assert.deepEqual(await pins(page), []);
   assert.equal(raced.error?.code, 'EAGAIN');
   assert.equal(raced.request, undefined);
-  assert.deepEqual(await pins(page), []);
   assert.deepEqual(await shownPin(page), [undefined, undefined]);
   const later = await ask('mcp', { server: 'notes', request: call(NOTES, token.placeholder) });
   assert.match(later.error.message, /NOTES_MCP isn't a credential of notes/);

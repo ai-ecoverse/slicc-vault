@@ -104,7 +104,7 @@ export interface Target {
   owns: (record: VaultRecord) => boolean;
   reaches: (record: VaultRecord) => boolean;
   loopback: boolean;
-  settle?: (filled: VaultRecord[]) => Promise<void>;
+  settle?: (filled: VaultRecord[], destinations: string[]) => Promise<void>;
 }
 
 function still(target: Target, filled: VaultRecord[], url: URL): void {
@@ -266,16 +266,16 @@ export class Preparer {
     for (const [name, value] of request.headers) {
       headers.push([name, await this.fill(value, held, target, false, seen)]);
     }
-    const verify = async (registered: Registered) => {
+    const verify = async (registered: Registered, filled: VaultRecord[]) => {
       const template = await make(registered);
-      still(template, seen.filled, parsed);
+      still(template, filled, parsed);
       if (!expanded || url === request.url) return template;
       const actual = await expanded(url, registered);
-      still(actual, seen.filled, new URL(url));
+      still(actual, filled, new URL(url));
       return actual;
     };
-    const again = await verify(await loadRegistered(this.vault.db, this.ns));
-    await again.settle?.(seen.filled);
+    const again = await verify(await loadRegistered(this.vault.db, this.ns), seen.filled);
+    await again.settle?.(seen.filled, url === request.url ? [url] : [request.url, url]);
     const scrubber = await this.scrubber();
     if (scrubber.version !== first.version + seen.refreshes) {
       throw new Refused(
@@ -320,20 +320,23 @@ export class Preparer {
         "the vault's values changed meanwhile; prepare the request again"
       );
     }
-    await verify(registered);
     const now = new Map(live.map((r) => [r.placeholder, r]));
-    const moved = seen.filled.some((r) => {
+    const current = seen.filled.map((r) => {
       const found = now.get(r.placeholder);
-      return (
-        !found || removed(found) || found.updatedAt !== r.updatedAt || found.unpins !== r.unpins
-      );
+      if (
+        !found ||
+        removed(found) ||
+        found.updatedAt !== r.updatedAt ||
+        found.unpins !== r.unpins
+      ) {
+        throw new Refused(
+          'EAGAIN',
+          "the vault's values changed meanwhile; prepare the request again"
+        );
+      }
+      return found;
     });
-    if (moved) {
-      throw new Refused(
-        'EAGAIN',
-        "the vault's values changed meanwhile; prepare the request again"
-      );
-    }
+    await verify(registered, current);
     return {
       request: {
         method: request.method,
@@ -434,7 +437,7 @@ export class Preparer {
         bound(record),
       reaches: () => entry !== null && !modelRefused(registered, url),
       loopback,
-      settle: async (filled) => {
+      settle: async (filled, destinations) => {
         const fresh = entry ? filled.filter((r) => tofu(registered, entry, r)) : [];
         if (!fresh.length) return;
         const scrubber = await this.scrubber();
@@ -444,6 +447,7 @@ export class Preparer {
           this.ns,
           fresh,
           entry as McpServer,
+          destinations,
           this.vault.now(),
           clean
         );

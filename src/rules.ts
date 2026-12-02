@@ -20,10 +20,12 @@ import { audit, NAME, PROVIDER, removed, sameRecord, type VaultRecord } from './
 import {
   servers as allServers,
   type Custom,
+  concrete,
   contains,
   coveredByBuiltIn,
   endpoint,
   type McpServer,
+  modelRefused,
   NO_ENDPOINTS,
   NO_PAGE,
   nearby,
@@ -109,6 +111,10 @@ function serversOf(value: unknown): McpServer[] {
   });
 }
 
+function pair(server: string, url: string): string {
+  return JSON.stringify([server, url]);
+}
+
 function firstTokens(entries: McpServer[]): Map<string, string> {
   const first = new Map<string, string>();
   for (const entry of entries) {
@@ -122,11 +128,11 @@ function mergeServers(
   given: McpServer[],
   first = new Map<string, string>()
 ): McpServer[] {
-  const byUrl = new Map(stored.map((server) => [`${server.server} ${server.url}`, server]));
+  const byUrl = new Map(stored.map((server) => [pair(server.server, server.url), server]));
   for (const entry of given) {
     const token = first.get(entry.server);
     const server = token ? { ...entry, tokenUrl: token } : entry;
-    const key = `${server.server} ${server.url}`;
+    const key = pair(server.server, server.url);
     const known = byUrl.get(key);
     byUrl.set(
       key,
@@ -231,8 +237,8 @@ function removalOf(remove: unknown): Removal {
   }
   return {
     urls: new Set(model.filter((item) => typeof item === 'string')),
-    bound: new Set((model.filter(bound) as Bound[]).map((b) => `${b.name} ${b.url}`)),
-    servers: new Set((mcp as McpServer[]).map((s) => `${s.server} ${s.url}`)),
+    bound: new Set((model.filter(bound) as Bound[]).map((b) => pair(b.name, b.url))),
+    servers: new Set((mcp as McpServer[]).map((s) => pair(s.server, s.url))),
   };
 }
 
@@ -395,11 +401,11 @@ export function registerPage(
     const page = before.page ?? NO_PAGE;
     const mcpNext = mergeServers(page.mcp, mcps, firstTokens([...page.mcp, ...mcps]));
     const custom = await customFor(tx, ns, models.bound);
-    const byKey = new Map([...page.custom, ...custom].map((c) => [`${c.name} ${c.url}`, c]));
+    const byKey = new Map([...page.custom, ...custom].map((c) => [pair(c.name, c.url), c]));
     const next = {
       model: [...new Set([...page.model, ...models.plain])].filter((url) => !removal.urls.has(url)),
-      mcp: mcpNext.filter((s) => !removal.servers.has(`${s.server} ${s.url}`)),
-      custom: [...byKey.values()].filter((c) => !removal.bound.has(`${c.name} ${c.url}`)),
+      mcp: mcpNext.filter((s) => !removal.servers.has(pair(s.server, s.url))),
+      custom: [...byKey.values()].filter((c) => !removal.bound.has(pair(c.name, c.url))),
     };
     const overlap = next.custom.find((c) =>
       next.mcp.some(
@@ -425,11 +431,17 @@ export function registerPage(
 
 export type Clean = (text: string) => string;
 
+function fillable(registered: Registered, raw: string): boolean {
+  const url = new URL(raw);
+  return url.protocol === 'https:' && url.port === '' && !modelRefused(registered, url);
+}
+
 export function pin(
   db: IDBDatabase,
   ns: string,
   filled: VaultRecord[],
   server: McpServer,
+  at: string[],
   now: number,
   clean: Clean
 ): Promise<{ pinned: number; elsewhere: string[] }> {
@@ -437,6 +449,7 @@ export function pin(
   return transact(db, ['meta', 'records', 'audit'], 'readwrite', async (tx) => {
     const registered = await endpointsIn(tx, ns);
     const entry = registered.mcp.find((e) => e.server === server.server && e.url === server.url);
+    const fillableNow = [url, ...at].every((raw) => fillable(registered, raw));
     const store = tx.objectStore('records');
     let pinned = 0;
     const elsewhere: string[] = [];
@@ -449,7 +462,7 @@ export function pin(
         continue;
       }
       const same = sameRecord(was, record) && record.unpins === was.unpins;
-      if (!same || !entry || !tofu(registered, entry, record)) continue;
+      if (!same || !entry || !fillableNow || !tofu(registered, entry, record)) continue;
       await request(store.put({ ...record, url, pinned: true }));
       const host = clean(new URL(url).hostname);
       await audit(tx, ns, {
@@ -463,6 +476,15 @@ export function pin(
     }
     return { pinned, elsewhere };
   });
+}
+
+function migrationTokens(kept: McpServer[], later: McpServer[]): Map<string, string> {
+  const older = firstTokens(kept);
+  const deferred = firstTokens(later);
+  for (const { server, tokenUrl } of later) {
+    if (tokenUrl && tokenUrl !== deferred.get(server)) deferred.delete(server);
+  }
+  return new Map([...deferred, ...older]);
 }
 
 function hostOfUrl(url: string): string {
@@ -483,7 +505,7 @@ export function migrate(db: IDBDatabase, ns: string, now: number, clean: Clean):
       (r) =>
         r.kind === 'mcp' &&
         r.url === undefined &&
-        r.source !== 'oauth:mcp' &&
+        pageSealed(r) &&
         typeof r.server === 'string' &&
         !owned.has(r.server)
     );
@@ -497,7 +519,7 @@ export function migrate(db: IDBDatabase, ns: string, now: number, clean: Clean):
     const single = (server: McpServer) =>
       wanted.has(server.server) &&
       urls(server.server) === 1 &&
-      !server.url.includes('*') &&
+      concrete(server.url) &&
       !clash(server);
     const adopted = before.mcp.filter(single);
     const ambiguous = [...wanted].filter(
@@ -505,10 +527,11 @@ export function migrate(db: IDBDatabase, ns: string, now: number, clean: Clean):
     );
     const kept = before.mcp.filter((server) => !adopted.includes(server));
     const later = before.later ?? [];
-    const first = firstTokens([...kept, ...later]);
-    const replayed = later.map((entry) =>
-      entry.tokenUrl ? { ...entry, tokenUrl: first.get(entry.server) as string } : entry
-    );
+    const first = migrationTokens(kept, later);
+    const replayed = later.map(({ tokenUrl, ...bare }) => {
+      const token = first.get(bare.server);
+      return tokenUrl && token ? { ...bare, tokenUrl: token } : bare;
+    });
     const next: Registered = {
       ...before,
       mcp: mergeServers(kept, replayed),
