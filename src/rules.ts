@@ -30,6 +30,7 @@ import {
   type Owned,
   onHost,
   pageSealed,
+  pageServer,
   patterns,
   type Registered,
   under,
@@ -259,6 +260,32 @@ function stored(tx: IDBTransaction, ns: string): Promise<Registered> {
   );
 }
 
+export function typedIn(record: VaultRecord): boolean {
+  return (
+    record.kind === 'mcp' &&
+    pageSealed(record) &&
+    typeof record.server === 'string' &&
+    !removed(record)
+  );
+}
+
+export function unregistered(
+  registered: Registered,
+  server: string,
+  tokenUrl: string,
+  held: VaultRecord[],
+  clean: Clean
+): string {
+  const plain = `${tokenUrl} isn't the registered tokenUrl of ${server}`;
+  const own = allServers(registered).filter((entry) => entry.server === server);
+  if (pageServer(registered, server) || own.some((entry) => entry.tokenUrl !== undefined)) {
+    return plain;
+  }
+  const typed = held.find((record) => typedIn(record) && record.server === server);
+  if (!typed) return plain;
+  return `${plain}, because the typed-in token ${clean(typed.name)} is bound to that server name: remove it in Settings or use another server name`;
+}
+
 export function register(
   db: IDBDatabase,
   ns: string,
@@ -271,9 +298,7 @@ export function register(
     const before = await stored(tx, ns);
     const owned = new Set((before.page ?? NO_PAGE).mcp.map((server) => server.server));
     const bound = new Set(
-      (await all<VaultRecord>(tx, 'records', ns))
-        .filter((r) => r.kind === 'mcp' && pageSealed(r) && typeof r.server === 'string')
-        .map((r) => r.server as string)
+      (await all<VaultRecord>(tx, 'records', ns)).filter(typedIn).map((r) => r.server as string)
     );
     const mcps = given.filter((server) => !owned.has(server.server));
     const legacy = before !== NO_ENDPOINTS && !before.migrated;

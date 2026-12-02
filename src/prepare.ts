@@ -35,9 +35,10 @@ import {
   serverFor,
   servers,
   tofu,
+  tokenAt,
   under,
 } from './refusal.ts';
-import { endpointsIn, loadRegistered, migrate, pin } from './rules.ts';
+import { endpointsIn, loadRegistered, migrate, pin, unregistered } from './rules.ts';
 import type { Vault } from './vault.ts';
 
 type Fields = Record<string, unknown>;
@@ -355,6 +356,7 @@ export class Preparer {
     const bound = (record: VaultRecord) => {
       if (entry === null) return true;
       if (!holds(registered, entry, record)) return false;
+      if (pageSealed(record) && tokenAt(registered, server, url)) return false;
       const overridden = record.pinned === true && pageServer(registered, record.server);
       if (record.url !== undefined && !overridden) return under(record.url, url);
       return !pageSealed(record) || under(entry.url, url);
@@ -525,7 +527,9 @@ export class Preparer {
     await this.migrated(before);
     const registered = await loadRegistered(this.vault.db, this.ns);
     if (!servers(registered).some((e) => e.server === server && e.tokenUrl === oauth.tokenUrl)) {
-      throw new Refused('EACCES', `${oauth.tokenUrl} isn't the registered tokenUrl of ${server}`);
+      const held = await records(this.vault.db, this.ns);
+      const clean = (text: string) => before.text(text).text;
+      throw new Refused('EACCES', unregistered(registered, server, oauth.tokenUrl, held, clean));
     }
     if (fields.name !== undefined && typeof fields.name !== 'string') {
       throw new Refused('EINVAL', 'name must be a record name');

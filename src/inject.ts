@@ -9,8 +9,10 @@ import {
   type McpServer,
   mcpServer,
   modelRefused,
+  pageSealed,
   type Registered,
   refusedUrl,
+  tokenAt,
 } from './refusal.ts';
 
 export interface Head {
@@ -247,7 +249,8 @@ class Injector {
         kind === 'mcp' &&
         !(
           (server.names.includes(record.name) || record.server === server.server) &&
-          holds(this.input.registered, server, record)
+          holds(this.input.registered, server, record) &&
+          !(pageSealed(record) && tokenAt(this.input.registered, server.server, this.url))
         )
       ) {
         throw new Refusal(

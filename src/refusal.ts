@@ -332,6 +332,20 @@ export function under(base: string, url: URL): boolean {
   );
 }
 
+function spot(url: URL): string {
+  return `${url.protocol}//${hostOf(url)}:${url.port}${url.pathname}`;
+}
+
+export function tokenAt(registered: Registered, server: string, url: URL): boolean {
+  const at = spot(url);
+  return servers(registered).some(
+    (entry) =>
+      entry.server === server &&
+      entry.tokenUrl !== undefined &&
+      spot(new URL(entry.tokenUrl)) === at
+  );
+}
+
 export function serverFor(registered: Registered, server: string, url: URL): McpServer | null {
   const host = hostOf(url);
   for (const entry of servers(registered).filter((e) => e.server === server)) {

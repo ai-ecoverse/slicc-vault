@@ -409,3 +409,101 @@ test('NEGATIVE an agent tokenUrl registered before a token is typed in, and rest
     },
   ]);
 });
+
+const NOTES = 'https://notes.example.com/mcp';
+const OKTA = 'https://auth.example.com/oauth2/v1/token';
+
+const signIn = (ask, tokenUrl, access) =>
+  ask('grant', {
+    server: 'notes',
+    oauth: { tokenUrl, clientId: 'fake-client', scope: 'openid profile email offline_access' },
+    response: JSON.stringify({ token_type: 'Bearer', access_token: access }),
+  });
+
+test('a server name a typed-in token was bound to takes an OAuth sign-in once the owner removes that token', async (t) => {
+  const { page, ask, token } = await ready(t);
+  await ask('endpoints', { mcp: [{ server: 'notes', url: NOTES }] });
+  const typed = await ask('mcp', {
+    server: 'notes',
+    request: call(`${NOTES}/tools`, token.placeholder),
+  });
+  assert.deepEqual(typed.request.headers, [['authorization', `Bearer ${TOKEN}`]]);
+  const oauth = { mcp: [{ server: 'notes', url: NOTES, tokenUrl: OKTA }] };
+  await ask('endpoints', oauth);
+  const refused = await signIn(ask, OKTA, 'fake-notes-oauth-0510');
+  assert.equal(refused.error.code, 'EACCES');
+  await page.evaluate(() => window.harness.call('remove', { name: 'NOTES_MCP', kind: 'mcp' }));
+  await ask('endpoints', oauth);
+  const granted = await signIn(ask, OKTA, 'fake-notes-oauth-0510');
+  assert.deepEqual(
+    granted.records?.map((r) => r.name),
+    ['NOTES_ACCESS_TOKEN'],
+    JSON.stringify(granted)
+  );
+  const access = JSON.parse(granted.response).access_token;
+  const sent = await ask('mcp', { server: 'notes', request: call(`${NOTES}/tools`, access) });
+  assert.deepEqual(sent.request.headers, [['authorization', 'Bearer fake-notes-oauth-0510']]);
+});
+
+test('a sign-in refused because a live typed-in token holds the server name names that token', async (t) => {
+  const { page, ask } = await ready(t);
+  await ask('endpoints', { mcp: [{ server: 'notes', url: NOTES, tokenUrl: OKTA }] });
+  const held = await signIn(ask, OKTA, 'fake-notes-oauth-0511');
+  assert.equal(held.error.code, 'EACCES');
+  assert.equal(
+    held.error.message,
+    `${OKTA} isn't the registered tokenUrl of notes, because the typed-in token NOTES_MCP is bound to that server name: remove it in Settings or use another server name`
+  );
+  await page.evaluate(() => window.harness.call('remove', { name: 'NOTES_MCP', kind: 'mcp' }));
+  const plain = await signIn(ask, OKTA, 'fake-notes-oauth-0511');
+  assert.equal(plain.error.code, 'EACCES');
+  assert.equal(plain.error.message, `${OKTA} isn't the registered tokenUrl of notes`);
+});
+
+test('NEGATIVE a restored typed-in token is never filled at the agent tokenUrl, on mcp or on a kernel forward', async (t) => {
+  const { page, ask, token } = await ready(t);
+  const inside = `${NOTES}/oauth/token`;
+  const oauth = { mcp: [{ server: 'notes', url: NOTES, tokenUrl: inside }] };
+  await ask('endpoints', { mcp: [{ server: 'notes', url: NOTES }] });
+  await ask('mcp', { server: 'notes', request: call(`${NOTES}/tools`, token.placeholder) });
+  await page.evaluate(() => window.harness.call('remove', { name: 'NOTES_MCP', kind: 'mcp' }));
+  await ask('endpoints', oauth);
+  assert.ok((await signIn(ask, inside, 'fake-notes-oauth-0512')).records);
+  await page.evaluate(() => window.harness.call('restore', { name: 'NOTES_MCP', kind: 'mcp' }));
+  await ask('endpoints', oauth);
+  const granted = await signIn(ask, inside, 'fake-notes-oauth-0513');
+  assert.ok(granted.records, JSON.stringify(granted));
+  const access = JSON.parse(granted.response).access_token;
+  for (const url of [inside, `${inside}?state=1`]) {
+    const stolen = await ask('mcp', { server: 'notes', request: call(url, token.placeholder) });
+    assert.equal(stolen.error?.code, 'EACCES', JSON.stringify(stolen));
+    assert.match(stolen.error.message, /NOTES_MCP isn't a credential of notes/);
+    assert.ok(!JSON.stringify(stolen).includes(TOKEN));
+  }
+  const kernel = (url) =>
+    page.evaluate((f) => window.harness.forward(f), {
+      head: { method: 'POST', url, headers: [['Authorization', `Bearer ${token.placeholder}`]] },
+      body: '{}',
+      owner: OWNER,
+      exit: 'page',
+      bodyPresent: true,
+      rawTraits: { manualRedirects: true },
+    });
+  const forwarded = await kernel(inside);
+  assert.equal(forwarded.reply.refused?.cause, 'mcp-server', JSON.stringify(forwarded.reply));
+  assert.equal(
+    forwarded.reply.refused.reason,
+    "NOTES_MCP isn't a credential of the MCP server notes"
+  );
+  assert.ok(!JSON.stringify(forwarded).includes(TOKEN));
+  const signed = await ask('mcp', { server: 'notes', request: call(inside, access) });
+  assert.deepEqual(signed.request.headers, [['authorization', 'Bearer fake-notes-oauth-0513']]);
+  const own = await ask('mcp', {
+    server: 'notes',
+    request: call(`${NOTES}/tools`, token.placeholder),
+  });
+  assert.deepEqual(own.request.headers, [['authorization', `Bearer ${TOKEN}`]]);
+  const kept = await kernel(`${NOTES}/call`);
+  assert.deepEqual(kept.reply.head.headers, [['Authorization', `Bearer ${TOKEN}`]]);
+  assert.equal((await pins(page)).filter((entry) => entry.pinned).length, 1);
+});
