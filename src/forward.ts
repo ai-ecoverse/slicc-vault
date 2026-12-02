@@ -337,16 +337,14 @@ export async function forward(
   if (!fresh || !(await record(vault, ns, prepared, owner, exit, scrubber, unchanged))) {
     return stale;
   }
-  const names = server
-    ? prepared.injected
-        .map((injection) => held.find((r) => r.kind === 'mcp' && r.name === injection.name))
-        .filter((r): r is VaultRecord => !!r && tofu(registered, server, r))
-        .map((r) => r.name)
+  const filled = server
+    ? prepared.injected.map(({ record }) => record).filter((r) => tofu(registered, server, r))
     : [];
   const clean = (text: string) => scrubber.text(text).text;
   const succeeded = () => {
-    if (!names.length) return;
-    void pin(vault.db, ns, names, server as McpServer, vault.now(), clean).then((done) =>
+    if (!filled.length) return;
+    const at = [prepared.head.url];
+    void pin(vault.db, ns, filled, server as McpServer, at, vault.now(), clean).then((done) =>
       done.pinned ? vault.changed(ns, ['secrets', 'audit']) : undefined
     );
   };

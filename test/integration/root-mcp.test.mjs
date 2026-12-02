@@ -396,6 +396,23 @@ test('NEGATIVE a bridge token alone gives no record to root', async (t) => {
   assert.deepEqual(got, noRecord('BRIDGE_MCP'));
 });
 
+test('a backup cannot restore a process MCP record without its bridge URL', async (t) => {
+  const page = await connected(t);
+  const name = 'BRIDGE_MCP';
+  assert.ok((await bridge(page, name)).placeholder);
+  const result = await page.evaluate(async (name) => {
+    const h = window.harness;
+    const password = 'fixture backup passphrase';
+    const { bundle } = await h.call('export', { passphrase: password });
+    const file = { kind: 'bundle', bytes: bundle, password };
+    const { candidates } = await h.call('import', file);
+    const { skipped } = await h.call('import', { ...file, pick: [{ name, kind: 'mcp' }] });
+    return { refusal: candidates.find((c) => c.name === name)?.refused, skipped };
+  }, name);
+  assert.equal(result.refusal, "a program's mcp record is bound to its kernel-loopback URL");
+  assert.deepEqual(result.skipped, [name]);
+});
+
 test('a page write over a process record gets a new placeholder', async (t) => {
   const page = await connected(t);
   const sealedBy = await bridge(page, 'BRIDGE_MCP');

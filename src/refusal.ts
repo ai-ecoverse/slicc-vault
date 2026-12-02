@@ -105,13 +105,18 @@ export function pageServer(registered: Registered, name: string | undefined): bo
   return (registered.page ?? NO_PAGE).mcp.some((server) => server.server === name);
 }
 
+export function concrete(raw: string): boolean {
+  const parsed = endpoint(raw, true);
+  return parsed !== null && !/\*|%2a/i.test(parsed.host) && !parsed.path.includes('*');
+}
+
 export function tofu(registered: Registered, server: McpServer, record: Holder): boolean {
   return (
     record.url === undefined &&
-    record.source !== 'oauth:mcp' &&
+    pageSealed(record) &&
     record.server === server.server &&
     new URL(server.url).protocol === 'https:' &&
-    !server.url.includes('*') &&
+    concrete(server.url) &&
     !(registered.held ?? []).includes(server.server) &&
     !pageServer(registered, record.server)
   );
@@ -120,8 +125,14 @@ export function tofu(registered: Registered, server: McpServer, record: Holder):
 export function holds(registered: Registered, server: McpServer, record: Holder): boolean {
   const https = new URL(server.url).protocol === 'https:';
   const page = (registered.page ?? NO_PAGE).mcp.includes(server);
+  if (record.source === 'process') {
+    const bridge = new URL(server.url);
+    return kernelPort(bridge) !== null && bridge.href === record.url;
+  }
   if (record.pinned && pageServer(registered, record.server)) return https && page;
-  if (record.url !== undefined) return new URL(server.url).href === record.url;
+  if (record.url !== undefined) {
+    return new URL(server.url).href === record.url && (!record.pinned || concrete(record.url));
+  }
   if (record.source === 'oauth:mcp') return https;
   return (https && page) || tofu(registered, server, record);
 }

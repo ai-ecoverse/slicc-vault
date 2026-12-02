@@ -12,6 +12,7 @@ import { type Dek, decrypt, ITERATIONS } from './keys.ts';
 import {
   aad,
   type Binding,
+  BRIDGE_URL,
   binding,
   checkValue,
   NAME,
@@ -254,6 +255,7 @@ export function problem(
 ): string | null {
   if (!NAME.test(item.name) || item.name.length > 128) return 'not a valid name';
   if (item.invalid) return item.invalid;
+  if (item.kind === 'mcp' && item.source === 'process') return BRIDGE_URL;
   const providedHere = held.some((r) => r.kind === 'model' && r.name === item.name && r.provider);
   if (item.kind === 'model' && !item.bound?.provider && !providedHere) {
     return 'a model record needs its provider';

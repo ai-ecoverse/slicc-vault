@@ -30,6 +30,7 @@ export const FULL =
 export const REVOKED = 256;
 export const REVOKED_FOR = 7 * 24 * 60 * 60 * 1000;
 const CONTAINS_PLACEHOLDER = /fnox_proxy_[0-9a-f]{24}/;
+export const BRIDGE_URL = "a program's mcp record is bound to its kernel-loopback URL";
 
 export interface VaultRecord {
   ns: string;
@@ -391,7 +392,14 @@ async function unused(store: IDBObjectStore): Promise<string> {
   }
 }
 
+function requireBridgeUrl(input: Pick<VaultRecord, 'kind' | 'source' | 'url'>): void {
+  if (input.kind === 'mcp' && input.source === 'process' && input.url === undefined) {
+    throw new Refused('EINVAL', BRIDGE_URL);
+  }
+}
+
 function guard(existing: VaultRecord | undefined, input: SealInput): void {
+  requireBridgeUrl(input);
   if (!existing) return;
   if (input.kind === 'mcp' && input.source === 'process') {
     const mine =
@@ -798,6 +806,7 @@ export function rebind(
       delete next.url;
       delete next.pinned;
     }
+    requireBridgeUrl(next);
     await request(store.put(next));
     await audit(tx, ns, {
       type: 'seal',
