@@ -250,7 +250,10 @@ class Injector {
         !(
           (server.names.includes(record.name) || record.server === server.server) &&
           holds(this.input.registered, server, record) &&
-          !(pageSealed(record) && tokenAt(this.input.registered, server.server, this.url))
+          !(
+            pageSealed(record) &&
+            tokenAt(this.input.registered, server.server, this.url, record.server)
+          )
         )
       ) {
         throw new Refusal(

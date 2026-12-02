@@ -270,20 +270,27 @@ export function typedIn(record: VaultRecord): boolean {
 }
 
 export function unregistered(
-  registered: Registered,
+  db: IDBDatabase,
+  ns: string,
   server: string,
-  tokenUrl: string,
-  held: VaultRecord[],
-  clean: Clean
-): string {
-  const plain = `${tokenUrl} isn't the registered tokenUrl of ${server}`;
-  const own = allServers(registered).filter((entry) => entry.server === server);
-  if (pageServer(registered, server) || own.some((entry) => entry.tokenUrl !== undefined)) {
-    return plain;
-  }
-  const typed = held.find((record) => typedIn(record) && record.server === server);
-  if (!typed) return plain;
-  return `${plain}, because the typed-in token ${clean(typed.name)} is bound to that server name: remove it in Settings or use another server name`;
+  tokenUrl: string
+): Promise<string[] | null> {
+  return transact(db, ['meta', 'records'], 'readonly', async (tx) => {
+    const registered = await endpointsIn(tx, ns);
+    const own = allServers(registered).filter((entry) => entry.server === server);
+    if (own.some((entry) => entry.tokenUrl === tokenUrl)) return null;
+    const plain = `${tokenUrl} isn't the registered tokenUrl of ${server}`;
+    if (!own.length || pageServer(registered, server) || own.some((entry) => entry.tokenUrl)) {
+      return [plain];
+    }
+    const held = await all<VaultRecord>(tx, 'records', ns);
+    const typed = held.find((record) => typedIn(record) && record.server === server);
+    if (!typed) return [plain];
+    return [
+      `${plain}. That server name is bound to typed-in token ${typed.name}; remove all typed-in tokens bound to it in Settings or use another server name`,
+      plain,
+    ];
+  });
 }
 
 export function register(

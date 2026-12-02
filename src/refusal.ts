@@ -333,14 +333,22 @@ export function under(base: string, url: URL): boolean {
 }
 
 function spot(url: URL): string {
-  return `${url.protocol}//${hostOf(url)}:${url.port}${url.pathname}`;
+  const path = url.pathname
+    .replace(/%[0-9a-f]{2}/gi, (escape) => {
+      const char = String.fromCharCode(Number.parseInt(escape.slice(1), 16));
+      return /^[a-z0-9._~-]$/i.test(char) ? char : escape;
+    })
+    .toLowerCase()
+    .replace(/\/{2,}/g, '/')
+    .replace(/\/$/, '');
+  return `${url.protocol}//${hostOf(url)}:${url.port}${path}`;
 }
 
-export function tokenAt(registered: Registered, server: string, url: URL): boolean {
+export function tokenAt(registered: Registered, server: string, url: URL, bound?: string): boolean {
   const at = spot(url);
   return servers(registered).some(
     (entry) =>
-      entry.server === server &&
+      (entry.server === server || entry.server === bound) &&
       entry.tokenUrl !== undefined &&
       spot(new URL(entry.tokenUrl)) === at
   );

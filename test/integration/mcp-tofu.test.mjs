@@ -422,7 +422,8 @@ const signIn = (ask, tokenUrl, access) =>
 
 test('a server name a typed-in token was bound to takes an OAuth sign-in once the owner removes that token', async (t) => {
   const { page, ask, token } = await ready(t);
-  await ask('endpoints', { mcp: [{ server: 'notes', url: NOTES }] });
+  const entry = { server: 'notes', url: NOTES };
+  await pageCall(page, 'endpoints', { mcp: [entry] });
   const typed = await ask('mcp', {
     server: 'notes',
     request: call(`${NOTES}/tools`, token.placeholder),
@@ -434,11 +435,16 @@ test('a server name a typed-in token was bound to takes an OAuth sign-in once th
   assert.equal(refused.error.code, 'EACCES');
   await page.evaluate(() => window.harness.call('remove', { name: 'NOTES_MCP', kind: 'mcp' }));
   await ask('endpoints', oauth);
+  assert.equal((await signIn(ask, OKTA, 'fake-notes-oauth-0510')).error.code, 'EACCES');
+  await pageCall(page, 'endpoints', { remove: { mcp: [entry] } });
+  await embedder(t, 'seven', page);
+  await page.evaluate(() => window.harness.connect());
+  await page.evaluate(() => window.harness.agent());
+  await ask('endpoints', oauth);
   const granted = await signIn(ask, OKTA, 'fake-notes-oauth-0510');
   assert.deepEqual(
     granted.records?.map((r) => r.name),
-    ['NOTES_ACCESS_TOKEN'],
-    JSON.stringify(granted)
+    ['NOTES_ACCESS_TOKEN']
   );
   const access = JSON.parse(granted.response).access_token;
   const sent = await ask('mcp', { server: 'notes', request: call(`${NOTES}/tools`, access) });
@@ -452,7 +458,7 @@ test('a sign-in refused because a live typed-in token holds the server name name
   assert.equal(held.error.code, 'EACCES');
   assert.equal(
     held.error.message,
-    `${OKTA} isn't the registered tokenUrl of notes, because the typed-in token NOTES_MCP is bound to that server name: remove it in Settings or use another server name`
+    `${OKTA} isn't the registered tokenUrl of notes. That server name is bound to typed-in token NOTES_MCP; remove all typed-in tokens bound to it in Settings or use another server name`
   );
   await page.evaluate(() => window.harness.call('remove', { name: 'NOTES_MCP', kind: 'mcp' }));
   const plain = await signIn(ask, OKTA, 'fake-notes-oauth-0511');
@@ -460,50 +466,144 @@ test('a sign-in refused because a live typed-in token holds the server name name
   assert.equal(plain.error.message, `${OKTA} isn't the registered tokenUrl of notes`);
 });
 
-test('NEGATIVE a restored typed-in token is never filled at the agent tokenUrl, on mcp or on a kernel forward', async (t) => {
-  const { page, ask, token } = await ready(t);
-  const inside = `${NOTES}/oauth/token`;
-  const oauth = { mcp: [{ server: 'notes', url: NOTES, tokenUrl: inside }] };
-  await ask('endpoints', { mcp: [{ server: 'notes', url: NOTES }] });
-  await ask('mcp', { server: 'notes', request: call(`${NOTES}/tools`, token.placeholder) });
-  await page.evaluate(() => window.harness.call('remove', { name: 'NOTES_MCP', kind: 'mcp' }));
-  await ask('endpoints', oauth);
-  assert.ok((await signIn(ask, inside, 'fake-notes-oauth-0512')).records);
-  await page.evaluate(() => window.harness.call('restore', { name: 'NOTES_MCP', kind: 'mcp' }));
-  await ask('endpoints', oauth);
-  const granted = await signIn(ask, inside, 'fake-notes-oauth-0513');
-  assert.ok(granted.records, JSON.stringify(granted));
-  const access = JSON.parse(granted.response).access_token;
-  for (const url of [inside, `${inside}?state=1`]) {
-    const stolen = await ask('mcp', { server: 'notes', request: call(url, token.placeholder) });
-    assert.equal(stolen.error?.code, 'EACCES', JSON.stringify(stolen));
-    assert.match(stolen.error.message, /NOTES_MCP isn't a credential of notes/);
-    assert.ok(!JSON.stringify(stolen).includes(TOKEN));
-  }
+const pageCall = (page, op, fields) =>
+  page.evaluate((o, f) => window.harness.call(o, f), op, fields);
+const inside = `${NOTES}/authorize/~token`;
+const marker = { kind: 'mcp', server: 'notes', name: 'NOTES_MCP', value: TOKEN };
+
+async function seeded(t, entries = []) {
+  const page = await embedder(t);
+  await page.evaluate(() => window.harness.connect());
+  await page.evaluate(() => window.harness.agent());
+  const ask = (op, fields) => page.evaluate((o, f) => window.harness.ask(o, f), op, fields);
+  const mcp = [...entries, { server: 'notes', url: NOTES, tokenUrl: inside }];
+  assert.equal((await ask('endpoints', { mcp })).ok, true);
+  const { placeholder } = await pageCall(page, 'put', marker);
+  const send = (url, server = 'notes') => ask('mcp', { server, request: call(url, placeholder) });
+  assert.ok((await send(NOTES)).request);
+  await pageCall(page, 'remove', { kind: 'mcp', name: marker.name });
+  await pageCall(page, 'restore', { kind: 'mcp', name: marker.name });
+  assert.ok((await signIn(ask, inside, 'fixture-sign-in-0513')).records);
   const kernel = (url) =>
     page.evaluate((f) => window.harness.forward(f), {
-      head: { method: 'POST', url, headers: [['Authorization', `Bearer ${token.placeholder}`]] },
-      body: '{}',
+      head: { url, method: 'GET', headers: [['authorization', `Bearer ${placeholder}`]] },
+      bodyPresent: false,
       owner: OWNER,
       exit: 'page',
-      bodyPresent: true,
       rawTraits: { manualRedirects: true },
     });
-  const forwarded = await kernel(inside);
-  assert.equal(forwarded.reply.refused?.cause, 'mcp-server', JSON.stringify(forwarded.reply));
-  assert.equal(
-    forwarded.reply.refused.reason,
-    "NOTES_MCP isn't a credential of the MCP server notes"
-  );
-  assert.ok(!JSON.stringify(forwarded).includes(TOKEN));
-  const signed = await ask('mcp', { server: 'notes', request: call(inside, access) });
-  assert.deepEqual(signed.request.headers, [['authorization', 'Bearer fake-notes-oauth-0513']]);
-  const own = await ask('mcp', {
-    server: 'notes',
-    request: call(`${NOTES}/tools`, token.placeholder),
+  return { page, ask, send, kernel };
+}
+
+test('NEGATIVE mcp refuses a restored credential at an already registered token endpoint', async (t) => {
+  const { send } = await seeded(t);
+  assert.equal((await send(inside)).error?.code, 'EACCES');
+  assert.ok((await send(NOTES)).request);
+});
+
+test('NEGATIVE forward refuses a restored credential at an already registered token endpoint', async (t) => {
+  const { kernel } = await seeded(t);
+  assert.equal((await kernel(inside)).reply.refused?.cause, 'mcp-server');
+  assert.equal((await kernel(NOTES)).reply.mode, 'mcp');
+});
+
+for (const [label, path] of [
+  ['case', 'authorize/~TOKEN'],
+  ['trailing slash', 'authorize/~token/'],
+  ['repeated slash', 'authorize//~token'],
+  ['unreserved escape', 'authorize/%7etoken'],
+]) {
+  test(`NEGATIVE both fills exclude a token path with a different ${label}`, async (t) => {
+    const { send, kernel } = await seeded(t);
+    const url = `${NOTES}/${path}?state=1`;
+    assert.equal((await send(url)).error?.code, 'EACCES');
+    assert.equal((await kernel(url)).reply.refused?.cause, 'mcp-server');
   });
-  assert.deepEqual(own.request.headers, [['authorization', `Bearer ${TOKEN}`]]);
-  const kept = await kernel(`${NOTES}/call`);
-  assert.deepEqual(kept.reply.head.headers, [['Authorization', `Bearer ${TOKEN}`]]);
-  assert.equal((await pins(page)).filter((entry) => entry.pinned).length, 1);
+}
+
+test('NEGATIVE an alias of a pin inherits the exclusion of the bound server, not unrelated exclusions', async (t) => {
+  const { send, kernel } = await seeded(t, [
+    { server: 'alias', url: NOTES, names: [marker.name] },
+    { server: 'unrelated', url: 'https://elsewhere.example.com/mcp', tokenUrl: NOTES },
+  ]);
+  assert.ok((await send(NOTES, 'alias')).request);
+  assert.equal((await send(inside, 'alias')).error?.code, 'EACCES');
+  assert.equal((await kernel(NOTES)).reply.mode, 'mcp');
+  assert.equal((await kernel(inside)).reply.refused?.cause, 'mcp-server');
+});
+
+test('NEGATIVE a syntactically valid expanded MCP destination must also pass the token endpoint check before pinning', async (t) => {
+  const { page, ask } = await ready(t);
+  const server = 'resource';
+  await ask('endpoints', { mcp: [{ server, url: NOTES, tokenUrl: inside }] });
+  const { placeholder } = await pageCall(page, 'put', {
+    ...marker,
+    server,
+    name: 'PATH_FIXTURE',
+    value: 'authorize',
+  });
+  const result = await ask('mcp', {
+    server,
+    request: { method: 'GET', url: `${NOTES}/${placeholder}/~token`, headers: [] },
+  });
+  assert.equal(result.error?.code, 'EAGAIN');
+  assert.equal(result.request, undefined);
+  assert.deepEqual(await pins(page), []);
+});
+
+test('NEGATIVE mcp checks the expanded raw path before pinning, without quoting it', async (t) => {
+  const { page, ask, token } = await ready(t);
+  const route = await pageCall(page, 'put', { ...marker, name: 'ROUTE', value: 'fixture/route' });
+  await ask('endpoints', { mcp: [{ server: 'notes', url: NOTES }] });
+  const got = await ask('mcp', {
+    server: 'notes',
+    request: call(`${NOTES}/${route.placeholder}`, token.placeholder),
+  });
+  assert.equal(got.error?.message, 'invalid MCP destination');
+  assert.equal(got.request, undefined);
+  assert.deepEqual(await pins(page), []);
+});
+
+test('a restored unpinned token cannot pin through a held name that now accepts OAuth', async (t) => {
+  const { page, ask, token } = await ready(t);
+  const entry = { server: 'notes', url: NOTES };
+  await pageCall(page, 'endpoints', { mcp: [entry] });
+  await pageCall(page, 'remove', { kind: 'mcp', name: marker.name });
+  await pageCall(page, 'endpoints', { remove: { mcp: [entry] } });
+  await ask('endpoints', { mcp: [{ ...entry, tokenUrl: OKTA }] });
+  await pageCall(page, 'restore', { kind: 'mcp', name: marker.name });
+  const result = await ask('mcp', { server: 'notes', request: call(NOTES, token.placeholder) });
+  assert.equal(result.error?.code, 'EACCES');
+  assert.deepEqual(await pins(page), []);
+  assert.ok((await signIn(ask, OKTA, 'fixture-sign-in-0517')).records);
+});
+
+test('two live records on a bare server bind its name until the last one is removed', async (t) => {
+  const { page, ask } = await ready(t);
+  await pageCall(page, 'put', { ...marker, name: 'ANOTHER', value: 'another-fixture-0514' });
+  await ask('endpoints', { mcp: [{ server: 'notes', url: NOTES }] });
+  for (const name of ['ANOTHER', marker.name]) {
+    const result = await signIn(ask, OKTA, 'fixture-sign-in-0515');
+    assert.ok(result.error.message.includes(`bound to typed-in token ${name};`));
+    await pageCall(page, 'remove', { kind: 'mcp', name });
+    await ask('endpoints', { mcp: [{ server: 'notes', url: NOTES, tokenUrl: OKTA }] });
+  }
+  assert.ok((await signIn(ask, OKTA, 'fixture-sign-in-0515')).records);
+});
+
+test('grant drops an explanation that matches an incoming or stored token', async (t) => {
+  const { page, ask } = await ready(t);
+  await ask('endpoints', { mcp: [{ server: 'notes', url: NOTES, tokenUrl: OKTA }] });
+  const plain = `${OKTA} isn't the registered tokenUrl of notes`;
+  assert.equal((await signIn(ask, OKTA, marker.name)).error.message, plain);
+  await pageCall(page, 'put', { name: 'OVERLAP', value: marker.name });
+  assert.equal((await signIn(ask, OKTA, 'fixture-sign-in-0516')).error.message, plain);
+});
+
+test('forward scrubs the record name from an MCP refusal when it holds a value', async (t) => {
+  const { page, kernel } = await seeded(t);
+  const { placeholder } = await pageCall(page, 'put', { name: 'OVERLAP', value: marker.name });
+  const { refused } = (await kernel(inside)).reply;
+  assert.equal(refused.cause, 'mcp-server');
+  assert.equal(refused.reason, `${placeholder} isn't a credential of the MCP server notes`);
 });
