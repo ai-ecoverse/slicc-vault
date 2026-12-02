@@ -30,6 +30,7 @@ import {
   type Owned,
   onHost,
   pageSealed,
+  pageServer,
   patterns,
   type Registered,
   under,
@@ -259,6 +260,39 @@ function stored(tx: IDBTransaction, ns: string): Promise<Registered> {
   );
 }
 
+export function typedIn(record: VaultRecord): boolean {
+  return (
+    record.kind === 'mcp' &&
+    pageSealed(record) &&
+    typeof record.server === 'string' &&
+    !removed(record)
+  );
+}
+
+export function unregistered(
+  db: IDBDatabase,
+  ns: string,
+  server: string,
+  tokenUrl: string
+): Promise<string[] | null> {
+  return transact(db, ['meta', 'records'], 'readonly', async (tx) => {
+    const registered = await endpointsIn(tx, ns);
+    const own = allServers(registered).filter((entry) => entry.server === server);
+    if (own.some((entry) => entry.tokenUrl === tokenUrl)) return null;
+    const plain = `${tokenUrl} isn't the registered tokenUrl of ${server}`;
+    if (!own.length || pageServer(registered, server) || own.some((entry) => entry.tokenUrl)) {
+      return [plain];
+    }
+    const held = await all<VaultRecord>(tx, 'records', ns);
+    const typed = held.find((record) => typedIn(record) && record.server === server);
+    if (!typed) return [plain];
+    return [
+      `${plain}. That server name is bound to typed-in token ${typed.name}; remove all typed-in tokens bound to it in Settings or use another server name`,
+      plain,
+    ];
+  });
+}
+
 export function register(
   db: IDBDatabase,
   ns: string,
@@ -271,9 +305,7 @@ export function register(
     const before = await stored(tx, ns);
     const owned = new Set((before.page ?? NO_PAGE).mcp.map((server) => server.server));
     const bound = new Set(
-      (await all<VaultRecord>(tx, 'records', ns))
-        .filter((r) => r.kind === 'mcp' && pageSealed(r) && typeof r.server === 'string')
-        .map((r) => r.server as string)
+      (await all<VaultRecord>(tx, 'records', ns)).filter(typedIn).map((r) => r.server as string)
     );
     const mcps = given.filter((server) => !owned.has(server.server));
     const legacy = before !== NO_ENDPOINTS && !before.migrated;

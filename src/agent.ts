@@ -1,7 +1,7 @@
 import type { Hit, Scrubber } from '@ai-ecoverse/slicc-scrub';
 import { bytesOf } from './bytes.ts';
 import { Refused } from './errors.ts';
-import { Preparer } from './prepare.ts';
+import { GrantRefusal, Preparer } from './prepare.ts';
 import { concat, Rescan, watch } from './rescan.ts';
 import { register } from './rules.ts';
 import type { Vault } from './vault.ts';
@@ -172,10 +172,16 @@ export class AgentPort {
   async cleaned(error: unknown): Promise<never> {
     if (!(error instanceof Refused) || FIXED.has(error.message)) throw error;
     const scrubber = await this.vault.scrubbers.get(this.ns).catch(() => {
+      if (error instanceof GrantRefusal) return null;
       throw new Refused(error.code, UNSCRUBBED);
     });
+    if (error instanceof GrantRefusal) {
+      const safe = scrubber && error.messages.find((s) => !scrubber.text(s).hits.length);
+      throw new Refused(error.code, safe || '');
+    }
     if (!scrubber) throw error;
-    throw new Refused((error as Refused).code, scrubber.text((error as Refused).message).text);
+    const clean = scrubber.text(error.message).text;
+    throw new Refused(error.code, scrubber.text(clean).hits.length ? '' : clean);
   }
 
   route(fields: Fields): Promise<Fields> | Fields {

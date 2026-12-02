@@ -253,6 +253,12 @@ export function relay(
   port.start();
 }
 
+function scrubReason(reason: string, before: Scrubber | null, after: Scrubber | null): string {
+  if (!before || !after) return '';
+  const clean = after.text(before.text(reason).text).text;
+  return before.text(clean).hits.length || after.text(clean).hits.length ? '' : clean;
+}
+
 export async function forward(
   vault: Vault,
   ns: string,
@@ -297,7 +303,9 @@ export async function forward(
     now: vault.now(),
   });
   if (!prepared.ok) {
-    const { status, reason, cause } = prepared;
+    const { status, cause } = prepared;
+    const reason =
+      cause === 'mcp-server' ? scrubReason(prepared.reason, early, await scrub()) : prepared.reason;
     return { refused: { status, reason, cause } };
   }
   const server = prepared.server;

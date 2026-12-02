@@ -10,6 +10,7 @@ import {
   binding,
   checkValue,
   deadGrants,
+  MAX_VALUES,
   NAME,
   readiness,
   records,
@@ -19,8 +20,9 @@ import {
   sealAll,
   type VaultRecord,
 } from './records.ts';
-import { checkOAuth, type TokenKind, tokens } from './refresh.ts';
+import { checkOAuth, type TokenKind, tokens, topKeys } from './refresh.ts';
 import {
+  AMBIGUOUS,
   holds,
   type McpServer,
   modelFor,
@@ -35,9 +37,10 @@ import {
   serverFor,
   servers,
   tofu,
+  tokenAt,
   under,
 } from './refusal.ts';
-import { endpointsIn, loadRegistered, migrate, pin } from './rules.ts';
+import { endpointsIn, loadRegistered, migrate, pin, unregistered } from './rules.ts';
 import type { Vault } from './vault.ts';
 
 type Fields = Record<string, unknown>;
@@ -124,6 +127,51 @@ export async function scrubbed(scrubber: Scrubber, request: Outgoing) {
   return { body: out.bytes, hits: out.hits };
 }
 
+export class GrantRefusal extends Refused {
+  readonly messages: string[];
+
+  constructor(code: 'EACCES' | 'EINVAL', messages: string[] = []) {
+    super(code, messages[0] ?? '');
+    this.messages = messages;
+  }
+}
+
+function grantRefusal(
+  choices: string[],
+  response: string | Uint8Array,
+  naming: string[],
+  stored: Scrubber
+): GrantRefusal {
+  try {
+    if (response.length > MAX_VALUES) return new GrantRefusal('EACCES');
+    const raw = typeof response === 'string' ? response : text(response);
+    const parsed = JSON.parse(raw);
+    const keys = topKeys(raw);
+    const values = ['access_token', 'refresh_token', 'id_token'].flatMap((key) => {
+      if (keys.indexOf(key) !== keys.lastIndexOf(key)) throw new Error();
+      return key !== 'access_token' && parsed[key] === undefined ? [] : [checkValue(parsed[key])];
+    });
+    if (new TextEncoder().encode(values.join('')).length > MAX_VALUES) {
+      return new GrantRefusal('EACCES');
+    }
+    const incoming = compile(values.map((value, i) => ({ name: `T${i}`, placeholder: '', value })));
+    const [server, explicit] = naming;
+    const base = explicit || defaultName(server);
+    const unsafeName =
+      naming.some((name) => stored.text(name).hits.length) ||
+      [server, base, `${base}_GRANT`].some((name) =>
+        incoming.text(name).hits.some((h) => h.form !== 'fragment')
+      );
+    const messages = unsafeName ? ['the server or record name holds a value'] : choices;
+    const safe = messages.filter(
+      (s) => !incoming.text(s).hits.length && !stored.text(s).hits.length
+    );
+    return new GrantRefusal(unsafeName ? 'EINVAL' : 'EACCES', safe);
+  } catch {
+    return new GrantRefusal('EACCES');
+  }
+}
+
 export class Preparer {
   readonly vault: Vault;
   readonly ns: string;
@@ -201,7 +249,8 @@ export class Preparer {
 
   async prepare(
     request: Outgoing,
-    make: (registered?: Registered) => Promise<Target>
+    make: (registered?: Registered) => Promise<Target>,
+    expanded?: (url: string, registered: Registered) => Promise<Target>
   ): Promise<Fields> {
     const target = await make();
     const parsed = new URL(request.url);
@@ -217,8 +266,15 @@ export class Preparer {
     for (const [name, value] of request.headers) {
       headers.push([name, await this.fill(value, held, target, false, seen)]);
     }
-    const again = await make();
-    still(again, seen.filled, parsed);
+    const verify = async (registered: Registered) => {
+      const template = await make(registered);
+      still(template, seen.filled, parsed);
+      if (!expanded || url === request.url) return template;
+      const actual = await expanded(url, registered);
+      still(actual, seen.filled, new URL(url));
+      return actual;
+    };
+    const again = await verify(await loadRegistered(this.vault.db, this.ns));
     await again.settle?.(seen.filled);
     const scrubber = await this.scrubber();
     if (scrubber.version !== first.version + seen.refreshes) {
@@ -264,8 +320,7 @@ export class Preparer {
         "the vault's values changed meanwhile; prepare the request again"
       );
     }
-    const last = await make(registered);
-    still(last, seen.filled, parsed);
+    await verify(registered);
     const now = new Map(live.map((r) => [r.placeholder, r]));
     const moved = seen.filled.some((r) => {
       const found = now.get(r.placeholder);
@@ -335,9 +390,12 @@ export class Preparer {
       throw new Refused('EINVAL', 'server must be a registered MCP server name');
     }
     const request = outgoing(fields.request);
-    const url = new URL(request.url);
     await this.migrated(await this.scrubber());
-    return this.prepare(request, (given) => this.mcpTarget(server, url, given));
+    return this.prepare(
+      request,
+      (given) => this.mcpTarget(server, request.url, given),
+      (raw, given) => this.mcpTarget(server, raw, given)
+    );
   }
 
   async migrated(scrubber: Scrubber): Promise<void> {
@@ -348,13 +406,17 @@ export class Preparer {
     }
   }
 
-  async mcpTarget(server: string, url: URL, given?: Registered): Promise<Target> {
+  async mcpTarget(server: string, raw: string, given?: Registered): Promise<Target> {
+    const url = URL.parse(raw);
+    if (!url || AMBIGUOUS.test(rawPath(raw)))
+      throw new Refused('EACCES', 'invalid MCP destination');
     const registered = given ?? (await loadRegistered(this.vault.db, this.ns));
     const entry = serverFor(registered, server, url);
     const loopback = entry !== null && new URL(entry.url).protocol === 'http:';
     const bound = (record: VaultRecord) => {
       if (entry === null) return true;
       if (!holds(registered, entry, record)) return false;
+      if (pageSealed(record) && tokenAt(registered, server, url, record.server)) return false;
       const overridden = record.pinned === true && pageServer(registered, record.server);
       if (record.url !== undefined && !overridden) return under(record.url, url);
       return !pageSealed(record) || under(entry.url, url);
@@ -518,14 +580,12 @@ export class Preparer {
     }
     const naming = [server, typeof fields.name === 'string' ? fields.name : ''];
     const before = await this.scrubber();
-    if (naming.some((text) => before.text(text).hits.length > 0)) {
-      throw new Refused('EINVAL', 'the server or record name holds a value');
-    }
     const oauth = checkOAuth(fields.oauth);
     await this.migrated(before);
-    const registered = await loadRegistered(this.vault.db, this.ns);
-    if (!servers(registered).some((e) => e.server === server && e.tokenUrl === oauth.tokenUrl)) {
-      throw new Refused('EACCES', `${oauth.tokenUrl} isn't the registered tokenUrl of ${server}`);
+    const mismatch = await unregistered(this.vault.db, this.ns, server, oauth.tokenUrl);
+    if (mismatch) throw grantRefusal(mismatch, response, naming, before);
+    if (naming.some((text) => before.text(text).hits.length > 0)) {
+      throw new Refused('EINVAL', 'the server or record name holds a value');
     }
     if (fields.name !== undefined && typeof fields.name !== 'string') {
       throw new Refused('EINVAL', 'name must be a record name');
