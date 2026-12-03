@@ -77,6 +77,7 @@ test('CI is the shared pipeline at the slicc-shared-web version in package.json'
     'id-token': 'write',
     attestations: 'write',
   });
+  assert.equal(ci.concurrency.group, 'ci-${{ github.event.pull_request.number || github.ref }}');
   assert.equal(ci.concurrency['cancel-in-progress'], "${{ github.event_name == 'pull_request' }}");
   assert.equal(pkg.fledgling.workflow, 'ci.yml');
   assert.match(pkg.scripts.pretest, /slicc-cdp install-browser/);
