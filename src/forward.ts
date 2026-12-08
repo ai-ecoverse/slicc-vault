@@ -384,11 +384,8 @@ async function unplaced(
   call: Omit<Call, 'url'>,
   port?: MessagePort
 ): Promise<Fields | null> {
-  if (call.owner.users !== 'enforce') return null;
-  const [held, known] = await transact(vault.db, ['meta', 'records'], 'readonly', (tx) =>
-    Promise.all([all<VaultRecord>(tx, 'records', ns), endpointsIn(tx, ns)])
-  );
-  if (carries(held, call.head)) return null;
+  if (call.owner.users !== 'enforce' || carries(call.head)) return null;
+  const known = await transact(vault.db, ['meta'], 'readonly', (tx) => endpointsIn(tx, ns));
   const found = classify(known, call.head.url);
   if (!found) return { unmatched: true };
   if (found.scope === 'conservative') {

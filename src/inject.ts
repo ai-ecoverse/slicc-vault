@@ -123,15 +123,14 @@ function base64(text: string): string {
   return btoa(binary);
 }
 
-export function carries(records: VaultRecord[], head: Head): boolean {
-  const own = new Set(records.map((record) => record.placeholder));
+export function carries(head: Head): boolean {
   const url = URL.parse(head.url);
   const texts = [head.url, decoded(head.url), ...(url ? [url.href, decoded(url.href)] : [])];
   for (const [name, value] of head.headers) {
     const basic = /^Basic\s+(\S+)$/i.exec(value);
     texts.push(name, value, basic ? (unbase64(basic[1]) ?? loose(basic[1])) : '');
   }
-  return texts.some((text) => placeholders(text).some((placeholder) => own.has(placeholder)));
+  return texts.some((text) => placeholders(text).length > 0);
 }
 
 class Injector {

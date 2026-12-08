@@ -366,3 +366,43 @@ test('a request that carries a placeholder is handled as before', async (t) => {
   assert.deepEqual(off.reply.refused?.cause, 'users-off');
   assert.equal(off.reply.scope, undefined);
 });
+
+test('a request carrying a retired placeholder to a registered server is refused as before', async (t) => {
+  const { page } = await ready(t);
+  const loopback = 'http://8082.kernel.localhost/mcp';
+  const bridge = await page.evaluate(
+    (url) =>
+      window.harness.sealed(
+        {
+          v: 1,
+          op: 'seal',
+          name: 'NOTES_MCP',
+          value: 'fake-bridge-0704',
+          kind: 'mcp',
+          server: 'notes',
+          url,
+        },
+        { ...window.harness.stamp, uid: 1001, tag: 'scoop' }
+      ),
+    loopback
+  );
+  const put = await page.evaluate(
+    (value) =>
+      window.harness.call('put', { name: 'NOTES_MCP', value, kind: 'mcp', server: 'notes' }),
+    'fake-notes-token-0705'
+  );
+  assert.notEqual(put.placeholder, bridge.placeholder);
+  for (const placeholder of [bridge.placeholder, `fnox_proxy_${'0'.repeat(24)}`]) {
+    const fields = plain(`${SERVER}/call`, { bodyPresent: true, body: '{}' });
+    fields.head.headers = [['Authorization', `Bearer ${placeholder}`]];
+    const { reply, parts } = await send(page, fields);
+    assert.deepEqual(reply.refused, {
+      status: 403,
+      reason: 'the request carries no placeholder of this vault',
+      cause: 'no-placeholder',
+    });
+    assert.deepEqual([reply.scope, reply.scrubOnly, reply.mode], [undefined, undefined, undefined]);
+    assert.deepEqual(parts, []);
+  }
+  assert.deepEqual(await used(page), []);
+});
