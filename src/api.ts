@@ -59,6 +59,7 @@ import {
   settle,
 } from './requests.ts';
 import { apply, dropCustom, migrate, registerPage } from './rules.ts';
+import { destination } from './scope.ts';
 import { sealed } from './sealed.ts';
 import { exporter, importer } from './transfer.ts';
 import type { Vault } from './vault.ts';
@@ -522,6 +523,8 @@ export async function answer(
   switch (request.op) {
     case 'forward':
       return forward(vault, ns, request, port);
+    case 'classify':
+      return destination(vault.db, ns, request);
     case 'materializeConsume':
       return vault.exec.consume(ns, request);
     case 'sessionMaterialize':
