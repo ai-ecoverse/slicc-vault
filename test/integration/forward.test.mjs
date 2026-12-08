@@ -180,12 +180,6 @@ test('forward refuses what the rule does not allow, before anything is sent', as
       'no-rule',
     ],
     [
-      head('https://api.example.com/v1/items', [['Authorization', 'Bearer none']]),
-      'proxy',
-      'carries no placeholder',
-      'no-placeholder',
-    ],
-    [
       head('https://api.anthropic.com/v1/messages', bearer(a)),
       'proxy',
       'is a model or MCP endpoint',
@@ -211,6 +205,13 @@ test('forward refuses what the rule does not allow, before anything is sent', as
     assert.equal(reply.refused.cause, cause, reason);
     assert.deepEqual(parts, []);
   }
+  const none = await send(page, {
+    head: head('https://api.example.com/v1/items', [['Authorization', 'Bearer none']]),
+    owner: OWNER,
+    exit: 'proxy',
+    rawTraits: { manualRedirects: true },
+  });
+  assert.equal(none.reply.unmatched, true);
   const encoded = await send(page, {
     head: head('https://api.example.com/v1/items', bearer(a)),
     owner: OWNER,

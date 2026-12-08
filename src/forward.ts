@@ -1,14 +1,23 @@
 import type { Scrubber } from '@ai-ecoverse/slicc-scrub';
-import type { ExitName, Stamp } from './contract.ts';
+import type { ErrorCause, ExitName, Stamp } from './contract.ts';
 import { all, request, transact } from './db.ts';
 import { Refused } from './errors.ts';
-import { type Head, type Prepared, prepare, type Traits } from './inject.ts';
+import { carries, decoded, type Head, type Prepared, prepare, type Traits } from './inject.ts';
 import { scrubBytes } from './json.ts';
+import { PAUSED } from './policy.ts';
 import { MAX_BODY } from './prepare.ts';
 import { audit, records, scrubIn, scrubVersion, type VaultRecord } from './records.ts';
-import { type McpServer, tofu } from './refusal.ts';
+import {
+  kernelPort,
+  type McpServer,
+  mcpServer,
+  modelRefused,
+  type Registered,
+  tofu,
+} from './refusal.ts';
 import { Rescan, type Watch, watch } from './rescan.ts';
-import { loadRegistered, migrate, pin, policyIn } from './rules.ts';
+import { endpointsIn, loadRegistered, migrate, pin, policyIn } from './rules.ts';
+import { CONSERVATIVE, classify } from './scope.ts';
 import { checkStamp } from './sealed.ts';
 import type { Vault } from './vault.ts';
 
@@ -16,6 +25,8 @@ type Fields = Record<string, unknown>;
 
 const EXIT = /^(?:page|proxy|tailscale|device:[A-Za-z0-9._:-]+)$/;
 const CANCELLED = "the vault's values changed; send the request again";
+const CHANGED = 'the endpoints changed meanwhile; send it again';
+const LOCKED = 'vault is locked: unlock it in the vault window';
 
 export function checkHead(value: unknown): Head {
   const head = (value ?? {}) as Fields;
@@ -259,6 +270,134 @@ function scrubReason(reason: string, before: Scrubber | null, after: Scrubber | 
   return before.text(clean).hits.length || after.text(clean).hits.length ? '' : clean;
 }
 
+function inScope(cause: ErrorCause, reason: string, status = 403): Fields {
+  return { scope: 'registered', refused: { status, reason, cause } };
+}
+
+function routed(url: URL, registered: Registered, traits: Traits): Fields | null {
+  if (url.username || url.password) {
+    return inScope('url-credentials', 'credentials in the URL are refused');
+  }
+  if (!(url.protocol === 'https:' && url.port === '') && kernelPort(url) === null) {
+    return inScope(
+      'insecure-destination',
+      'an MCP server is reached only over https on port 443 or at its kernel loopback URL'
+    );
+  }
+  if (modelRefused(registered, url)) {
+    return inScope('endpoint-model', 'the URL is under a model endpoint; no MCP call goes there');
+  }
+  if (traits.encodedBodies) {
+    return inScope(
+      'exit-encoded-bodies',
+      'this exit returns encoded bodies, which the vault cannot scrub',
+      502
+    );
+  }
+  if (!traits.manualRedirects) {
+    return inScope(
+      'exit-follows-redirects',
+      "an MCP call needs an exit that doesn't follow redirects"
+    );
+  }
+  return null;
+}
+
+interface Call {
+  head: Head;
+  owner: Stamp;
+  traits: Traits;
+  url: URL;
+}
+
+async function scrubOnly(
+  vault: Vault,
+  ns: string,
+  fields: Fields,
+  call: Call,
+  port?: MessagePort
+): Promise<Fields> {
+  const { head, owner, traits, url } = call;
+  const early = await vault.scrubbers.get(ns).catch(() => null);
+  if (early && (await migrate(vault.db, ns, vault.now(), (text) => early.text(text).text))) {
+    await vault.loadPolicy(ns);
+    await vault.changed(ns, ['secrets', 'audit', 'exits']);
+  }
+  const epoch = vault.scrubbers.epoch(ns);
+  const state = await transact(vault.db, ['meta', 'records'], 'readonly', (tx) => stateIn(tx, ns));
+  const server = mcpServer(state.registered, url);
+  const stale = inScope('changed', CHANGED);
+  if (!server) return stale;
+  if (!vault.keyring.key) return inScope('vault-locked', LOCKED);
+  if (state.policy.paused()) return inScope('policy-paused', PAUSED);
+  const unroutable = routed(url, state.registered, traits);
+  if (unroutable) return unroutable;
+  const body = bodyOf(fields.body);
+  const unready = unsendable(fields.bodyPresent, body);
+  if (unready) return { ...unready, scope: 'registered' };
+  const scrubber = await vault.scrubbers.get(ns).catch((): never => {
+    throw new Refused('EAGAIN', CANCELLED);
+  });
+  if (!scrubber) return inScope('vault-locked', LOCKED);
+  if (scrubber.version !== state.version) return stale;
+  const holds = (text: string) => scrubber.text(text).hits.length > 0;
+  const plain = [head.method, head.url, decoded(head.url), url.href, decoded(url.href)];
+  if ([...plain, ...head.headers.map(([name]) => name)].some(holds)) {
+    return inScope('value-in-url', 'the method, the URL or a header name holds a stored value');
+  }
+  const clean = (text: string) => scrubber.text(text).text;
+  const headers = head.headers.map(([name, value]): [string, string] => [name, clean(value)]);
+  if (headers.some(([, value]) => /[\r\n\0]/.test(value))) {
+    return inScope('header-unsafe', 'a header would contain CR, LF or NUL');
+  }
+  const scrubbed = body ? { body: scrubBytes(scrubber, body).bytes } : {};
+  const kept = await transact(vault.db, ['meta', 'records', 'audit'], 'readwrite', async (tx) => {
+    const now = await stateIn(tx, ns);
+    if (vault.scrubbers.epoch(ns) !== epoch || now.print !== state.print) return false;
+    await audit(tx, ns, {
+      type: 'mcp',
+      server: clean(server.server),
+      uid: owner.uid,
+      tag: owner.tag === null ? null : clean(owner.tag),
+      scrubOnly: true,
+      at: vault.now(),
+    });
+    return true;
+  });
+  if (!kept) return stale;
+  if (port) relay(port, scrubber, watch(vault, ns, epoch), undefined, fields.streamCredit === true);
+  await vault.changed(ns, ['audit']);
+  return {
+    mode: 'mcp',
+    head: { method: head.method, url: head.url, headers },
+    bodyComplete: true,
+    ...scrubbed,
+    scrubOnly: true,
+    scope: 'registered',
+  };
+}
+
+async function unplaced(
+  vault: Vault,
+  ns: string,
+  fields: Fields,
+  call: Omit<Call, 'url'>,
+  port?: MessagePort
+): Promise<Fields | null> {
+  if (call.owner.users !== 'enforce') return null;
+  const [held, known] = await transact(vault.db, ['meta', 'records'], 'readonly', (tx) =>
+    Promise.all([all<VaultRecord>(tx, 'records', ns), endpointsIn(tx, ns)])
+  );
+  if (carries(held, call.head)) return null;
+  const found = classify(known, call.head.url);
+  if (!found) return { unmatched: true };
+  if (found.scope === 'conservative') {
+    const { cause } = found;
+    return { scope: 'conservative', refused: { status: 403, reason: CONSERVATIVE[cause], cause } };
+  }
+  return scrubOnly(vault, ns, fields, { ...call, url: new URL(call.head.url) }, port);
+}
+
 export async function forward(
   vault: Vault,
   ns: string,
@@ -269,6 +408,8 @@ export async function forward(
   const head = checkHead(fields.head);
   const exit = checkExit(fields.exit);
   const traits = checkTraits(fields.rawTraits);
+  const plain = await unplaced(vault, ns, fields, { head, owner, traits }, port);
+  if (plain) return plain;
   const cancelled = (): never => {
     throw new Refused('EAGAIN', CANCELLED);
   };
