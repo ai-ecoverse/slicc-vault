@@ -210,6 +210,7 @@ export interface Capabilities {
   kernelOAuth: 1;
   streamWiden: 1;
   mcpScrub: 2;
+  mcpClassify: 1;
 }
 
 export interface LeaseBinding {
@@ -408,6 +409,11 @@ export type ForwardResult =
       refused: { status: number; reason: string; cause: ErrorCause };
       scope?: ForwardScope;
     };
+
+export type ClassifyResult =
+  | { unmatched: true }
+  | { scope: 'registered' }
+  | { scope: 'conservative'; cause: 'path-ambiguous' | 'mcp-scope-uncertain'; reason: string };
 
 export interface TestVerdict {
   verdict: 'inject' | 'refuse';
@@ -742,6 +748,7 @@ export type Op =
       rawTraits: RawTraits;
       streamCredit?: boolean;
     }
+  | { op: 'classify'; url: string }
   | {
       op: 'materializeConsume';
       ticket: string;
@@ -843,6 +850,7 @@ export type OpReply =
   | { op: 'refresh'; state: 'refreshed' | 'requested'; expiresAt?: EpochMs }
   | { op: 'answer'; state: RequestState }
   | ({ op: 'forward' } & ForwardResult)
+  | ({ op: 'classify' } & ClassifyResult)
   | {
       op: 'materializeConsume';
       values: Record<string, string>;

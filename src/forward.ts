@@ -16,8 +16,8 @@ import {
   tofu,
 } from './refusal.ts';
 import { Rescan, type Watch, watch } from './rescan.ts';
-import { endpointsIn, loadRegistered, migrate, pin, policyIn } from './rules.ts';
-import { CONSERVATIVE, classify } from './scope.ts';
+import { loadRegistered, migrate, pin, policyIn } from './rules.ts';
+import { CONSERVATIVE, scopeOf } from './scope.ts';
 import { checkStamp } from './sealed.ts';
 import type { Vault } from './vault.ts';
 
@@ -431,8 +431,7 @@ async function unplaced(
   const head = target(fields.head);
   const users = ((fields.owner ?? {}) as Fields).users;
   if (users !== 'enforce' || carries({ method: '', ...head })) return null;
-  const known = await transact(vault.db, ['meta'], 'readonly', (tx) => endpointsIn(tx, ns));
-  const found = classify(known, head.url);
+  const found = await scopeOf(vault.db, ns, head.url);
   if (!found) return { unmatched: true };
   if (found.scope === 'conservative') {
     const { cause } = found;
