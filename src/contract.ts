@@ -75,6 +75,10 @@ export type ErrorCause =
   | 'mcp-body-framing'
   | 'value-in-url'
   | 'mcp-scope-uncertain'
+  | 'request-invalid'
+  | 'body-too-large'
+  | 'scrub-unavailable'
+  | 'vault-error'
   | 'changed';
 
 export interface VaultError {
@@ -205,7 +209,7 @@ export interface Capabilities {
   leases: 1;
   kernelOAuth: 1;
   streamWiden: 1;
-  mcpScrub: 1;
+  mcpScrub: 2;
 }
 
 export interface LeaseBinding {
