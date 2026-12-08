@@ -109,7 +109,7 @@ function loose(text: string): string {
   return atob(clean.slice(0, clean.length - (clean.length % 4)));
 }
 
-function decoded(text: string): string {
+export function decoded(text: string): string {
   try {
     return decodeURIComponent(text);
   } catch {
@@ -121,6 +121,16 @@ function base64(text: string): string {
   let binary = '';
   for (const byte of new TextEncoder().encode(text)) binary += String.fromCharCode(byte);
   return btoa(binary);
+}
+
+export function carries(head: Head): boolean {
+  const url = URL.parse(head.url);
+  const texts = [head.url, decoded(head.url), ...(url ? [url.href, decoded(url.href)] : [])];
+  for (const [name, value] of head.headers) {
+    const basic = /^Basic\s+(\S+)$/i.exec(value);
+    texts.push(name, value, basic ? (unbase64(basic[1]) ?? loose(basic[1])) : '');
+  }
+  return texts.some((text) => placeholders(text).length > 0);
 }
 
 class Injector {

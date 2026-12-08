@@ -73,6 +73,8 @@ export type ErrorCause =
   | 'endpoint-protected'
   | 'endpoint-model'
   | 'mcp-body-framing'
+  | 'value-in-url'
+  | 'mcp-scope-uncertain'
   | 'changed';
 
 export interface VaultError {
@@ -203,6 +205,7 @@ export interface Capabilities {
   leases: 1;
   kernelOAuth: 1;
   streamWiden: 1;
+  mcpScrub: 1;
 }
 
 export interface LeaseBinding {
@@ -275,6 +278,18 @@ export interface McpEntry extends AuditBase {
   method: string;
   path: string;
   exit: ExitName;
+  scrubOnly?: never;
+}
+
+export interface McpScrubEntry {
+  type: 'mcp';
+  seq: number;
+  id: string;
+  at: EpochMs;
+  uid: number;
+  tag: string | null;
+  server: string;
+  scrubOnly: true;
 }
 
 export interface RevealEntry extends AuditBase {
@@ -346,6 +361,7 @@ export type AuditEntry =
   | ForwardEntry
   | SessionEntry
   | McpEntry
+  | McpScrubEntry
   | RevealEntry
   | AskRevealEntry
   | SealEntry
@@ -369,11 +385,25 @@ export interface RawTraits {
   encodedBodies?: boolean;
 }
 
+export type ForwardScope = 'registered' | 'conservative';
+
 export type ForwardResult =
   | { mode: 'secret'; head: RequestHead }
   | { mode: 'mcp'; head: RequestHead; bodyComplete: true; body?: Uint8Array }
-  | { needsBody: true }
-  | { refused: { status: number; reason: string; cause: ErrorCause } };
+  | {
+      mode: 'mcp';
+      head: RequestHead;
+      bodyComplete: true;
+      body?: Uint8Array;
+      scrubOnly: true;
+      scope: 'registered';
+    }
+  | { needsBody: true; scope?: 'registered' }
+  | { unmatched: true }
+  | {
+      refused: { status: number; reason: string; cause: ErrorCause };
+      scope?: ForwardScope;
+    };
 
 export interface TestVerdict {
   verdict: 'inject' | 'refuse';

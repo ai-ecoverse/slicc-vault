@@ -15,7 +15,7 @@ const OWNER = { pid: 9, ppid: 1, uid: 1000, gid: 1000, tag: 'cone', users: 'enfo
 const MANUAL = { manualRedirects: true };
 const SERVER = 'https://notes.example.com/mcp';
 const API = 'https://api.example.com/v1/items';
-const CAPABILITIES = { forward: 1, leases: 1, kernelOAuth: 1, streamWiden: 1 };
+const CAPABILITIES = { forward: 1, leases: 1, kernelOAuth: 1, streamWiden: 1, mcpScrub: 1 };
 
 async function ready(t) {
   const page = await embedder(t);
