@@ -64,6 +64,28 @@ const audited = async (page) => (await page.evaluate(() => window.harness.call('
 const used = async (page) => (await audited(page)).filter((entry) => entry.type === 'mcp');
 
 const scoped = (reply) => [reply.scope, reply.refused?.status, reply.refused?.cause];
+const HEAD = 'head must be { method, url, headers: [name, value][] }';
+const FAILED = 'the vault could not handle this call';
+
+const refusal = (cause, reason, status) => ({ status, reason, cause });
+
+async function bothSides(page, fields) {
+  const elsewhere = await send(page, { ...fields, head: { ...fields.head, url: ELSEWHERE } });
+  const registered = await send(page, {
+    ...fields,
+    head: { ...fields.head, url: `${SERVER}/call` },
+  });
+  assert.deepEqual(elsewhere.reply, {
+    v: 1,
+    id: elsewhere.reply.id,
+    op: 'forward',
+    unmatched: true,
+  });
+  assert.equal(registered.reply.scope, 'registered');
+  assert.equal(registered.reply.error, undefined);
+  assert.deepEqual([...elsewhere.parts, ...registered.parts], []);
+  return registered.reply;
+}
 
 function stored(frame, key, value) {
   return frame.evaluate(
@@ -173,7 +195,12 @@ test('a body sent with an unmatched call is never read', async (t) => {
   const { reply } = await send(page, plain(ELSEWHERE, { bodyPresent: true, body: 42 }));
   assert.equal(reply.unmatched, true);
   const registered = await send(page, plain(`${SERVER}/call`, { bodyPresent: true, body: 42 }));
-  assert.equal(registered.reply.error.code, 'EINVAL');
+  assert.deepEqual(registered.reply.refused, {
+    status: 400,
+    reason: 'body must be bytes or a string',
+    cause: 'request-invalid',
+  });
+  assert.equal(registered.reply.scope, 'registered');
 });
 
 test('an unmatched reply and a conservative refusal carry nothing from the request', async (t) => {
@@ -405,4 +432,102 @@ test('a request carrying a retired placeholder to a registered server is refused
     assert.deepEqual(parts, []);
   }
   assert.deepEqual(await used(page), []);
+});
+
+test('status names mcpScrub 2', async (t) => {
+  const page = await embedder(t);
+  const welcome = await page.evaluate(() => window.harness.connect());
+  assert.equal(welcome.status.capabilities.mcpScrub, 2);
+  const { status } = await page.evaluate(() => window.harness.call('status'));
+  assert.equal(status.capabilities.mcpScrub, 2);
+});
+
+test('M-SEARCH is unmatched to an unregistered URL and a scoped refusal to a registered one', async (t) => {
+  const { page } = await ready(t);
+  const fields = plain(ELSEWHERE);
+  fields.head.method = 'M-SEARCH';
+  const reply = await bothSides(page, fields);
+  assert.deepEqual(reply.refused, refusal('request-invalid', HEAD, 400));
+  assert.deepEqual(await used(page), []);
+});
+
+test('a malformed exit or stamp is unmatched unregistered and a scoped refusal registered', async (t) => {
+  const { page } = await ready(t);
+  const exit = await bothSides(page, plain(ELSEWHERE, { exit: 'device:bad id' }));
+  assert.deepEqual(
+    exit.refused,
+    refusal('request-invalid', 'exit must be page, proxy, tailscale or device:<id>', 400)
+  );
+  const stamp = await bothSides(page, plain(ELSEWHERE, { owner: { users: 'enforce' } }));
+  assert.deepEqual(
+    stamp.refused,
+    refusal('request-invalid', 'the request carries no valid kernel stamp', 400)
+  );
+  assert.deepEqual(await used(page), []);
+});
+
+test('an unavailable scrub is unmatched unregistered and scrub-unavailable registered', async (t) => {
+  const { page } = await ready(t);
+  const frame = await cdp.target(new RegExp(`^${served.vault}/$`));
+  await frame.evaluate(() => {
+    SubtleCrypto.prototype.decrypt = async () => {
+      throw new DOMException('fake decrypt failure', 'OperationError');
+    };
+  });
+  const removed = await page.evaluate(() => window.harness.call('remove', { name: 'TOKEN_A' }));
+  assert.equal(removed.state, 'removed');
+  const reply = await bothSides(page, plain(ELSEWHERE));
+  assert.deepEqual(
+    reply.refused,
+    refusal(
+      'scrub-unavailable',
+      "the vault can't scrub this call: its values are over its size limit or don't compile",
+      503
+    )
+  );
+  assert.deepEqual(await used(page), []);
+});
+
+test('a failed transaction after a registered match is vault-error, never an error envelope', async (t) => {
+  const { page } = await ready(t);
+  const frame = await cdp.target(new RegExp(`^${served.vault}/$`));
+  await frame.evaluate(() => {
+    const open = IDBDatabase.prototype.transaction;
+    IDBDatabase.prototype.transaction = function failing(stores, mode, ...rest) {
+      if (mode === 'readwrite' && [stores].flat().includes('audit')) {
+        throw new DOMException('fake transaction failure', 'InvalidStateError');
+      }
+      return open.call(this, stores, mode, ...rest);
+    };
+  });
+  const reply = await bothSides(page, plain(ELSEWHERE));
+  assert.deepEqual(reply.refused, refusal('vault-error', FAILED, 503));
+  assert.ok(!JSON.stringify(reply).includes('fake transaction failure'));
+});
+
+test('a body over 32 MiB on a registered call is refused with its scope', async (t) => {
+  const { page } = await ready(t);
+  const { reply } = await page.evaluate(
+    (f) => window.harness.forward({ ...f, body: new Uint8Array(32 * 1024 * 1024 + 1) }),
+    plain(`${SERVER}/call`, { bodyPresent: true })
+  );
+  assert.equal(reply.scope, 'registered');
+  assert.deepEqual(
+    reply.refused,
+    refusal('body-too-large', 'request bodies are at most 32 MiB', 413)
+  );
+  assert.deepEqual(await used(page), []);
+});
+
+test('a malformed URL or headers is an error with no scope', async (t) => {
+  const { page } = await ready(t);
+  for (const head of [
+    { method: 'POST', url: 42, headers: [] },
+    { method: 'POST', url: `${SERVER}/call`, headers: [['X-Only']] },
+    { method: 'POST', url: `${SERVER}/call`, headers: 'x' },
+  ]) {
+    const { reply } = await send(page, { ...plain(`${SERVER}/call`), head });
+    assert.deepEqual(reply.error, { code: 'EINVAL', message: HEAD }, JSON.stringify(head));
+    assert.equal(reply.scope, undefined);
+  }
 });

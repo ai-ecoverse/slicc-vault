@@ -27,25 +27,39 @@ const EXIT = /^(?:page|proxy|tailscale|device:[A-Za-z0-9._:-]+)$/;
 const CANCELLED = "the vault's values changed; send the request again";
 const CHANGED = 'the endpoints changed meanwhile; send it again';
 const LOCKED = 'vault is locked: unlock it in the vault window';
+const HEAD = 'head must be { method, url, headers: [name, value][] }';
+const FAILED = 'the vault could not handle this call';
+const UNAVAILABLE =
+  "the vault can't scrub this call: its values are over its size limit or don't compile";
 
-export function checkHead(value: unknown): Head {
+class Scoped extends Error {
+  readonly reply: Fields;
+
+  constructor(reply: Fields) {
+    super('scoped');
+    this.reply = reply;
+  }
+}
+
+function target(value: unknown): Omit<Head, 'method'> {
   const head = (value ?? {}) as Fields;
   const headers = head.headers;
   const valid =
-    typeof head.method === 'string' &&
-    /^[A-Za-z]+$/.test(head.method) &&
     typeof head.url === 'string' &&
     Array.isArray(headers) &&
     headers.every(
       (pair) =>
         Array.isArray(pair) && pair.length === 2 && pair.every((part) => typeof part === 'string')
     );
-  if (!valid) throw new Refused('EINVAL', 'head must be { method, url, headers: [name, value][] }');
-  return {
-    method: head.method as string,
-    url: head.url as string,
-    headers: headers as [string, string][],
-  };
+  if (!valid) throw new Refused('EINVAL', HEAD);
+  return { url: head.url as string, headers: headers as [string, string][] };
+}
+
+export function checkHead(value: unknown): Head {
+  const { url, headers } = target(value);
+  const method = ((value ?? {}) as Fields).method;
+  if (typeof method !== 'string' || !/^[A-Za-z]+$/.test(method)) throw new Refused('EINVAL', HEAD);
+  return { method, url, headers };
 }
 
 export function checkTraits(value: unknown): Traits {
@@ -274,6 +288,14 @@ function inScope(cause: ErrorCause, reason: string, status = 403): Fields {
   return { scope: 'registered', refused: { status, reason, cause } };
 }
 
+function guard<T>(work: () => T, cause: ErrorCause, status: number): T {
+  try {
+    return work();
+  } catch (error) {
+    throw new Scoped(inScope(cause, error instanceof Refused ? error.message : FAILED, status));
+  }
+}
+
 function routed(url: URL, registered: Registered, traits: Traits): Fields | null {
   if (url.username || url.password) {
     return inScope('url-credentials', 'credentials in the URL are refused');
@@ -332,11 +354,11 @@ async function scrubOnly(
   if (state.policy.paused()) return inScope('policy-paused', PAUSED);
   const unroutable = routed(url, state.registered, traits);
   if (unroutable) return unroutable;
-  const body = bodyOf(fields.body);
-  const unready = unsendable(fields.bodyPresent, body);
+  const body = guard(() => bodyOf(fields.body), 'request-invalid', 400);
+  const unready = guard(() => unsendable(fields.bodyPresent, body), 'body-too-large', 413);
   if (unready) return { ...unready, scope: 'registered' };
   const scrubber = await vault.scrubbers.get(ns).catch((): never => {
-    throw new Refused('EAGAIN', CANCELLED);
+    throw new Scoped(inScope('scrub-unavailable', UNAVAILABLE, 503));
   });
   if (!scrubber) return inScope('vault-locked', LOCKED);
   if (scrubber.version !== state.version) return stale;
@@ -377,22 +399,46 @@ async function scrubOnly(
   };
 }
 
+async function registeredCall(
+  vault: Vault,
+  ns: string,
+  fields: Fields,
+  port?: MessagePort
+): Promise<Fields> {
+  try {
+    const owner = guard(() => checkStamp(fields.owner), 'request-invalid', 400);
+    const head = guard(() => checkHead(fields.head), 'request-invalid', 400);
+    guard(() => checkExit(fields.exit), 'request-invalid', 400);
+    const traits = checkTraits(fields.rawTraits);
+    return await scrubOnly(
+      vault,
+      ns,
+      fields,
+      { head, owner, traits, url: new URL(head.url) },
+      port
+    );
+  } catch (error) {
+    return error instanceof Scoped ? error.reply : inScope('vault-error', FAILED, 503);
+  }
+}
+
 async function unplaced(
   vault: Vault,
   ns: string,
   fields: Fields,
-  call: Omit<Call, 'url'>,
   port?: MessagePort
 ): Promise<Fields | null> {
-  if (call.owner.users !== 'enforce' || carries(call.head)) return null;
+  const head = target(fields.head);
+  const users = ((fields.owner ?? {}) as Fields).users;
+  if (users !== 'enforce' || carries({ method: '', ...head })) return null;
   const known = await transact(vault.db, ['meta'], 'readonly', (tx) => endpointsIn(tx, ns));
-  const found = classify(known, call.head.url);
+  const found = classify(known, head.url);
   if (!found) return { unmatched: true };
   if (found.scope === 'conservative') {
     const { cause } = found;
     return { scope: 'conservative', refused: { status: 403, reason: CONSERVATIVE[cause], cause } };
   }
-  return scrubOnly(vault, ns, fields, { ...call, url: new URL(call.head.url) }, port);
+  return registeredCall(vault, ns, fields, port);
 }
 
 export async function forward(
@@ -401,12 +447,12 @@ export async function forward(
   fields: Fields,
   port?: MessagePort
 ): Promise<Fields> {
+  const plain = await unplaced(vault, ns, fields, port);
+  if (plain) return plain;
   const owner = checkStamp(fields.owner);
   const head = checkHead(fields.head);
   const exit = checkExit(fields.exit);
   const traits = checkTraits(fields.rawTraits);
-  const plain = await unplaced(vault, ns, fields, { head, owner, traits }, port);
-  if (plain) return plain;
   const cancelled = (): never => {
     throw new Refused('EAGAIN', CANCELLED);
   };
