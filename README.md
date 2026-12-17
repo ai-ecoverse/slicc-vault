@@ -226,7 +226,7 @@ The agent puts a record's placeholder where the API key goes and sends the reque
 
 - **Model keys** are filled only under their provider's built-in base URLs (pi-ai's catalog) or a URL the user typed in Settings for that record, such as a gateway or a local Ollama server.
 - **MCP credentials** go only to their own server: one registered in Settings, the URL a kernel bridge sealed it for, or the server it was first used on (pinned until you unpin it).
-- **Sign-ins** for MCP servers and for `xai`, `kimi-coding`, `openai-codex` and `github-copilot` go straight to the vault and refresh like any token.
+- **Sign-ins** for MCP servers and for `xai`, `kimi-coding`, `openai-codex` and `github-copilot` go straight to the vault and refresh like any token. An `openrouter` sign-in hands over the key OpenRouter minted for SLICC: it never expires, so it has nothing to refresh.
 - **The agent can't widen anything:** its registrations never let a key go elsewhere or change what Settings set. A `secret` or `grant` is never filled into a model or MCP request.
 
 ## Import and export

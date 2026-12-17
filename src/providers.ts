@@ -24,6 +24,11 @@ export const SIGN_INS: Readonly<Record<string, OAuthConfig>> = {
     clientId: 'Iv1.b507a08c87ecfe98',
     bearer: 'default',
   },
+  openrouter: {
+    tokenUrl: 'https://openrouter.ai/api/v1/auth/keys',
+    clientId: '',
+    bearer: 'default',
+  },
 };
 
 export function signIn(provider: string): OAuthConfig | null {

@@ -801,7 +801,7 @@ export type AgentOp =
     }
   | {
       op: 'grant';
-      provider: 'xai' | 'kimi-coding' | 'openai-codex' | 'github-copilot';
+      provider: 'xai' | 'kimi-coding' | 'openai-codex' | 'github-copilot' | 'openrouter';
       name: string;
       response: string | Uint8Array;
       settings?: Record<string, string>;
