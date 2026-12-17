@@ -79,6 +79,32 @@ test('an xAI sign-in seals a model key that only reaches xAI and refreshes throu
   assert.deepEqual(again.request.headers, [['authorization', 'Bearer fake-xai-access-0803']]);
 });
 
+test('an OpenRouter sign-in seals the key OpenRouter minted, with no expiry and no grant, and fills it only on OpenRouter', async (t) => {
+  const { ask } = await ready(t);
+  const granted = await ask('grant', {
+    provider: 'openrouter',
+    name: 'OPENROUTER_API_KEY',
+    response: JSON.stringify({ access_token: 'fake-openrouter-key-0810', token_type: 'Bearer' }),
+  });
+  assert.deepEqual(
+    granted.records.map((r) => [r.kind, r.name]),
+    [['model', 'OPENROUTER_API_KEY']]
+  );
+  assert.equal(granted.expiresAt, undefined);
+  assert.ok(!JSON.stringify(granted).includes('fake-openrouter'));
+  const key = granted.records[0].placeholder;
+  const own = await ask('model', {
+    provider: 'openrouter',
+    request: chat('https://openrouter.ai/api/v1/chat/completions', key),
+  });
+  assert.deepEqual(own.request.headers, [['authorization', 'Bearer fake-openrouter-key-0810']]);
+  const elsewhere = await ask('model', {
+    provider: 'openrouter',
+    request: chat('https://api.openai.com/v1/chat', key),
+  });
+  assert.match(elsewhere.error.message, /sent only to openrouter's own endpoints/);
+});
+
 test('NEGATIVE a sign-in never takes its token endpoint from the agent, and refuses what it cannot vouch for', async (t) => {
   const { ask } = await ready(t);
   const rows = [
@@ -724,6 +750,8 @@ test("the vault's sign-in table matches the installed pi-ai", async () => {
     SIGN_INS['github-copilot'].tokenUrl,
     'https://api.github.com/copilot_internal/v2/token'
   );
+  const openrouter = await read('openrouter.js');
+  assert.ok(openrouter.includes(`"${SIGN_INS.openrouter.tokenUrl}"`));
   for (const [name, value] of COPILOT_HEADERS) {
     assert.match(copilot, new RegExp(`"${name}": "${value.replaceAll('.', '\\.')}"`, 'i'));
   }
