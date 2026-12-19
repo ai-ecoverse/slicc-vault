@@ -11,6 +11,7 @@ export const POLL = 250;
 export const ANSWER_WAIT = 30000;
 export const OPEN_WAIT = 30000;
 export const UNANSWERED = "SLICC's vault didn't answer: keep SLICC open and try again";
+export const EXPIRED = 'This window was idle too long: close it and open it again from SLICC';
 
 export interface Posted {
   nonce: string;
@@ -107,7 +108,7 @@ async function follow(watching: Watching, crest: Crest, nonce: string): Promise<
         answers.push(await answer(watching.keyring, note, own, nonce));
         await crest.write({ [replies]: answers }).catch(() => {});
       }
-      handoff = { ...handoff, seen: note.seq };
+      handoff = { ...handoff, seen: note.seq, heardAt: watching.now() };
       await hand(watching.db, handoff);
     }
   }
@@ -131,11 +132,13 @@ export class Remote {
   notes: Note[] = [];
   sending: Promise<void> = Promise.resolve();
   wait = ANSWER_WAIT;
+  said: number;
 
   constructor(crest: Crest, posted: Posted) {
     this.crest = crest;
     this.posted = posted;
     this.state = posted.lock;
+    this.said = posted.createdAt;
   }
 
   get locked(): boolean {
@@ -192,6 +195,7 @@ export class Remote {
   send(order: Order | { type: 'state'; state: PopupState }): number {
     const seq = this.notes.length + 1;
     this.notes.push({ seq, ...order });
+    this.said = Date.now();
     const notes = [...this.notes];
     const name = slot('popup', this.posted.nonce);
     this.sending = this.sending.catch(() => {}).then(() => this.crest.write({ [name]: notes }));
@@ -199,6 +203,7 @@ export class Remote {
   }
 
   async ask(order: Order): Promise<void> {
+    if (Date.now() - this.said > INTENT_LIFETIME) throw new Refused('ETIMEDOUT', EXPIRED);
     const seq = this.send(order);
     await this.sending;
     for (const deadline = Date.now() + this.wait; Date.now() < deadline; ) {

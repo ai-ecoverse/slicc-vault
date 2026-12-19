@@ -10,12 +10,15 @@ after(() => cdp.close());
 const VALUE = 'crest-value-kept-across-launches';
 const PASS = 'correct horse battery';
 const UNSAVED = 'the vault could not save this on the device; it goes when Crest quits';
+const EXPIRED = 'This window was idle too long: close it and open it again from SLICC';
 
 function fakeCrest() {
   if (window.webkit) return;
   const flag = (name) => localStorage.getItem(`crest-${name}`);
   const framed = self !== top;
   if (flag('offered') !== '1') return;
+  const clock = Date.now;
+  Date.now = () => clock() + Number(flag('later'));
   if (!framed) {
     const open = indexedDB.open.bind(indexedDB);
     indexedDB.open = (name, version) => open(`popup:${name}`, version);
@@ -106,6 +109,12 @@ function fakeCrest() {
     if (!framed && flag('slow-popup') && call.op === 'get') {
       await new Promise((resolve) => setTimeout(resolve, Number(flag('slow-popup'))));
     }
+    if (framed && flag('hold') === call.op) {
+      note('held');
+      while (flag('hold') === call.op) await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    if (call.op === 'get' && flag('odd') === call.key) return undefined;
+    if (flag('fail') === call.op) throw new Error('EIO');
     if (flag('fail-once') === call.op) {
       localStorage.removeItem('crest-fail-once');
       throw new Error('EIO');
@@ -358,6 +367,42 @@ test('NEGATIVE records in IndexedDB outlive a key Crest failed to make once', as
   assert.equal(await redacted(page, VALUE), made.placeholder);
 });
 
+test('NEGATIVE an answer to the key read that is no value leaves the store alone', async (t) => {
+  const page = await launch(t);
+  const made = await page.evaluate(put, 'MARKED', VALUE);
+  const before = await atVault(page, store);
+  await page.evaluate(quit);
+  await page.evaluate(offer, { odd: 'key' });
+  await reopen(t, page);
+  assert.equal((await page.evaluate(placeholder, 'MARKED')).placeholder, undefined);
+  assert.match((await page.evaluate(put, 'UNMARKED', VALUE)).placeholder, /^fnox_proxy_/);
+  assert.deepEqual(await atVault(page, store), before);
+  await page.evaluate(offer, { odd: null });
+  await relaunch(t, page);
+  assert.equal((await page.evaluate(placeholder, 'MARKED')).placeholder, made.placeholder);
+});
+
+test('NEGATIVE a record made while another tab moves the vault to Crest moves with it', async (t) => {
+  const page = await launch(t, { offered: '1', 'fail-once': 'list' });
+  const first = await page.evaluate(put, 'FIRST_TOKEN', 'first-value-kept-4711');
+  const other = await page.tab();
+  await atVault(other, offer, { hold: 'list', calls: null });
+  const moving = reopen(t, other);
+  const side = await page.tab();
+  await atVault(side, () => true);
+  await side.until(() => (localStorage.getItem('crest-calls') ?? '').includes('held'));
+  const meanwhile = await page.evaluate(put, 'MEANWHILE_TOKEN', 'meanwhile-value-kept-0815');
+  assert.match(meanwhile.placeholder, /^fnox_proxy_/);
+  await side.evaluate(offer, { hold: null });
+  await moving;
+  assert.equal(await redacted(other, 'meanwhile-value-kept-0815'), meanwhile.placeholder);
+  assert.equal(await redacted(other, 'first-value-kept-4711'), first.placeholder);
+  await atVault(other, () => true);
+  await relaunch(t, page);
+  assert.equal(await redacted(page, 'meanwhile-value-kept-0815'), meanwhile.placeholder);
+  assert.equal(await redacted(page, 'first-value-kept-4711'), first.placeholder);
+});
+
 test('a write Crest refused answers EAGAIN, holds for the run and lands with the next start', async (t) => {
   const page = await launch(t);
   await atVault(page, offer, { 'fail-once': 'update' });
@@ -474,6 +519,49 @@ test('removing the protection in the popup goes back to the key Crest holds', as
   const now = await page.evaluate(status);
   assert.deepEqual([now.lock, now.locked], ['auto', false]);
   assert.equal(await redacted(page, VALUE), made.placeholder);
+});
+
+test('removing a protection set while Crest could not be read lets a later start keep the vault', async (t) => {
+  const page = await launch(t, { offered: '1', popup: '1', fail: 'list' });
+  const made = await page.evaluate(put, 'UNADOPTED', VALUE);
+  const manage = await protect(page);
+  await press(manage, 'Remove protection');
+  await manage.until(() => document.querySelector('main h1').textContent === 'Remove protection?');
+  await press(manage, 'Remove protection');
+  await page.until(async () => (await window.harness.call('status')).status.lock === 'auto');
+  assert.ok(!Object.keys(await manage.evaluate(store)).some((name) => name.includes('UNADOPTED')));
+  await manage.evaluate(offer, { fail: null });
+  await reopen(t, page);
+  assert.ok(Object.keys(await atVault(page, store)).some((name) => name.includes('UNADOPTED')));
+  await relaunch(t, page);
+  const now = await page.evaluate(status);
+  assert.deepEqual([now.lock, now.locked], ['auto', false]);
+  assert.equal(await redacted(page, VALUE), made.placeholder);
+});
+
+test('the lock popup keeps its hand-off while it is used, and says at once when it sat too long', async (t) => {
+  const page = await launch(t, { offered: '1', popup: '1' });
+  await page.evaluate(put, 'LINGERING', VALUE);
+  const manage = await protect(page);
+  const later = (minutes) => manage.evaluate(offer, { later: String(minutes * 60000) });
+  await later(9);
+  await press(manage, 'Lock now');
+  await page.until(async () => (await window.harness.call('status')).status.locked === true);
+  await manage.until(() => document.querySelector('main h1').textContent === 'Unlock the vault');
+  await later(18);
+  await typeInto(manage, '#passphrase', PASS);
+  await press(manage, 'Unlock');
+  await page.until(async () => (await window.harness.call('status')).status.locked === false);
+  await manage.until(() => document.body.textContent.includes('Protected with a passphrase.'));
+  await later(29);
+  const asked = Date.now();
+  await press(manage, 'Lock now');
+  await manage.until(
+    (text) => [...document.querySelectorAll('.error')].some((line) => line.textContent === text),
+    EXPIRED
+  );
+  assert.ok(Date.now() - asked < 10000);
+  assert.equal((await page.evaluate(status)).locked, false);
 });
 
 test('a passkey with PRF protects and unlocks the vault through Crest', async (t) => {

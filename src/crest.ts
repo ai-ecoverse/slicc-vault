@@ -3,11 +3,13 @@ import type { Channel } from './channel.ts';
 import { all, mirror, request, run } from './db.ts';
 import { Refused } from './errors.ts';
 import { HELD, type Held, type Keys } from './keys.ts';
-import { reseal } from './lock.ts';
+import { reseal, unchanged } from './lock.ts';
 import type { VaultRecord } from './records.ts';
 
 export const LOCK = 'slicc-vault-crest';
 export const UNSAVED = 'the vault could not save this on the device; it goes when Crest quits';
+export const HYDRATE_TRIES = 3;
+const NO_VALUE = 'Crest answered without a value';
 const STATE = 'crest';
 const MARK = 'key';
 const META = 'meta:';
@@ -66,7 +68,7 @@ export class Crest implements Held {
 
   async text(call: Call): Promise<string> {
     const answer = await this.native.postMessage(call);
-    if (typeof answer !== 'string') throw new Refused('EIO', 'Crest answered without a value');
+    if (typeof answer !== 'string') throw new Refused('EIO', NO_VALUE);
     return answer;
   }
 
@@ -86,7 +88,8 @@ export class Crest implements Held {
 
   async get(key: string): Promise<string | null> {
     const answer = await this.native.postMessage({ op: 'get', key });
-    return typeof answer === 'string' ? answer : null;
+    if (typeof answer === 'string' || answer === null) return answer;
+    throw new Refused('EIO', NO_VALUE);
   }
 
   async list(): Promise<string[]> {
@@ -153,7 +156,7 @@ async function current(tx: IDBTransaction): Promise<Map<string, unknown>> {
   return found;
 }
 
-type Hydrated = 'plain' | 'same' | 'switched';
+type Hydrated = 'plain' | 'same' | 'switched' | 'again';
 
 export class Mirror {
   readonly db: IDBDatabase;
@@ -188,13 +191,16 @@ export class Mirror {
     }
     const stored = saved.get(`${META}keys`) as Keys | undefined;
     if (stored && local.held.length > 0) return 'plain';
-    const from = local.keys?.dek as CryptoKey;
+    const from = local.keys?.dek === HELD ? this.crest : (local.keys?.dek as CryptoKey);
     const resealed = stored ? [] : await reseal(local.held, from, this.crest);
     const keys: Keys = stored ?? { mode: 'auto', dek: HELD, id: this.crest.id };
     for (const [name, value] of saved) known[name] = await print(name, value);
-    await run(this.db, ['meta', 'records'], 'readwrite', async (tx) => {
+    const settled = await run(this.db, ['meta', 'records'], 'readwrite', async (tx) => {
       const meta = tx.objectStore('meta');
       const records = tx.objectStore('records');
+      const latest = (await request(meta.get('keys'))) as Keys | undefined;
+      const held = await all<VaultRecord>(tx, 'records');
+      if (latest?.id !== local.keys?.id || !unchanged(held, local.held)) return false;
       for (const [name, value] of saved) {
         if (name.startsWith(RECORD)) await request(records.put(value));
         else await request(meta.put(value, name.slice(META.length)));
@@ -202,7 +208,9 @@ export class Mirror {
       for (const record of resealed) await request(records.put(record));
       await request(meta.put(keys, 'keys'));
       await request(meta.put({ id: this.crest.id, known, failed: {} }, STATE));
+      return true;
     });
+    if (!settled) return 'again';
     return local.keys ? 'switched' : 'same';
   }
 
@@ -255,13 +263,14 @@ export class Mirror {
 
 export async function adopt(db: IDBDatabase, crest: Crest, bus: Channel): Promise<boolean> {
   const store = new Mirror(db, crest);
-  let hydrated: Hydrated;
+  let hydrated: Hydrated = 'again';
   try {
-    hydrated = await navigator.locks.request(LOCK, () => store.hydrate());
+    for (let tries = 0; hydrated === 'again' && tries < HYDRATE_TRIES; tries++)
+      hydrated = await navigator.locks.request(LOCK, () => store.hydrate());
   } catch {
     return false;
   }
-  if (hydrated === 'plain') return false;
+  if (hydrated === 'plain' || hydrated === 'again') return false;
   mirror(db, () => store.flush());
   await store.flush(true).catch(() => {});
   if (hydrated === 'switched') bus.post({ type: 'keys' });
