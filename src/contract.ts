@@ -6,11 +6,7 @@ export type DeviceId = string;
 export type RecordKind = 'secret' | 'grant' | 'model' | 'mcp';
 export type RecordState = 'active' | 'inert' | 'removed';
 export type RecordSource =
-  | 'settings'
-  | 'process'
-  | `jerk:${string}@${DeviceId}`
-  | `oauth:${string}`
-  | `import:${string}`;
+  'settings' | 'process' | `jerk:${string}@${DeviceId}` | `oauth:${string}` | `import:${string}`;
 export type LockMode = 'auto' | 'passkey' | 'passphrase';
 export type RequestKind = 'value' | 'oauth' | 'jerk-seal' | 'jerk' | 'unseal' | 'ask' | 'enter';
 export type RequestState = 'pending' | 'done' | 'cancelled' | 'expired' | 'withdrawn';
@@ -595,12 +591,7 @@ export interface ButtonConfig {
 }
 
 export type KernelOAuthState =
-  | 'ready'
-  | 'refreshing'
-  | 'expired'
-  | 'reauth-required'
-  | 'removed'
-  | 'locked';
+  'ready' | 'refreshing' | 'expired' | 'reauth-required' | 'removed' | 'locked';
 
 export interface KernelOAuthConfig {
   tokenUrl: string;
@@ -638,9 +629,7 @@ export interface KernelOAuthStatus {
 }
 
 export type KernelOAuthErrorCause =
-  | 'vault-locked'
-  | 'oauth-reauth-required'
-  | 'oauth-refresh-failed';
+  'vault-locked' | 'oauth-reauth-required' | 'oauth-refresh-failed';
 
 export interface KernelOAuthError {
   code: ErrorCode;
@@ -862,8 +851,7 @@ export type OpReply =
 export type Request = Op & { v: Protocol; id: number };
 
 export type Reply =
-  | (OpReply & { v: Protocol; id: number })
-  | { v: Protocol; id: number; error: VaultError };
+  (OpReply & { v: Protocol; id: number }) | { v: Protocol; id: number; error: VaultError };
 
 export type ChangedPart = 'secrets' | 'audit' | 'exits';
 
@@ -910,8 +898,7 @@ export interface EgressRequest {
 }
 
 export type EgressAnswer =
-  | { status: number; headers: [string, string][]; body: Uint8Array | string }
-  | { error: string };
+  { status: number; headers: [string, string][]; body: Uint8Array | string } | { error: string };
 
 export interface OAuthConfig {
   tokenUrl: string;
