@@ -1,6 +1,17 @@
 export const STORES = ['meta', 'records', 'requests', 'audit', 'intents'] as const;
 export type Store = (typeof STORES)[number];
 
+const MIRRORED: Store[] = ['meta', 'records'];
+const flushes = new WeakMap<IDBDatabase, () => Promise<void>>();
+
+export function mirror(db: IDBDatabase, flush: () => Promise<void>): void {
+  flushes.set(db, flush);
+}
+
+export function saved(db: IDBDatabase): Promise<void> {
+  return flushes.get(db)?.() ?? Promise.resolve();
+}
+
 export function request<T>(pending: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     pending.onsuccess = () => resolve(pending.result);
@@ -27,6 +38,22 @@ export function open(name = 'slicc-vault'): Promise<IDBDatabase> {
 }
 
 export function transact<T>(
+  db: IDBDatabase,
+  stores: Store[],
+  mode: IDBTransactionMode,
+  body: (tx: IDBTransaction) => Promise<T>
+): Promise<T> {
+  const settled = run(db, stores, mode, body);
+  const saving = mode === 'readwrite' && stores.some((store) => MIRRORED.includes(store));
+  const flush = saving ? flushes.get(db) : undefined;
+  if (!flush) return settled;
+  return settled.then(async (value) => {
+    await flush();
+    return value;
+  });
+}
+
+export function run<T>(
   db: IDBDatabase,
   stores: Store[],
   mode: IDBTransactionMode,

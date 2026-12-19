@@ -9,6 +9,8 @@ export interface Handoff {
   ns: string;
   intent: PopupIntent;
   createdAt: number;
+  own?: CryptoKey;
+  seen?: number;
 }
 
 export function nonce(): string {

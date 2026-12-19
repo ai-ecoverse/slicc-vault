@@ -105,6 +105,8 @@ Everything lives in the vault origin's IndexedDB, each value encrypted under one
 
 You set the lock up and unlock it in the popup, which opens from the lock button. Unlocking in one place unlocks every open vault document; **Lock now**, or closing them all, locks them all. While locked, nothing can be sealed and no value is handed out, and the agent's scrubbing waits for the first unlock after a reload, so no unscrubbed output slips through.
 
+In [Crest](https://github.com/ai-ecoverse/sliccy-browser) on iOS, the vault keeps what you store across launches in Crest's own store, sealed under a key that stays in the device's Keychain.
+
 ## Policy
 
 The rules come only from two root-owned files in the kernel. bios reads them with [`kernel.attest(path)`](https://github.com/ai-ecoverse/slicc-kernel#api) at boot and whenever either changes, and passes the results on unchanged:

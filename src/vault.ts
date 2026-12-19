@@ -1,10 +1,12 @@
 import { type Channel, channel, type Message, type Part } from './channel.ts';
 import { type Config, loaded } from './config.ts';
-import type { ScrubState, VaultEvent, VaultStatus } from './contract.ts';
+import type { PopupState, ScrubState, VaultEvent, VaultStatus } from './contract.ts';
+import { adopt, type Crest, connect } from './crest.ts';
 import { open } from './db.ts';
 import { Exec } from './exec.ts';
 import { Holder } from './holders.ts';
 import { Keyring } from './lock.ts';
+import { watch } from './mailbox.ts';
 import { EMPTY, type Policy } from './policy.ts';
 import {
   backupState,
@@ -29,6 +31,9 @@ export interface Vault {
   config: Config;
   keyring: Keyring;
   bus: Channel;
+  crest: Crest | null;
+  heard(nonce: string, state: PopupState): void;
+  onPopup(listener: (nonce: string, state: PopupState) => void): void;
   policy(ns: string): Policy;
   loadPolicy(ns: string): Promise<Policy>;
   now(): number;
@@ -53,12 +58,21 @@ export interface Options {
   bus?: Channel;
   config?: Config;
   now?: () => number;
+  crest?: Crest | null;
+  framed?: boolean;
 }
 
 export async function start(options: Options = {}): Promise<Vault> {
-  const [db, config] = await Promise.all([options.db ?? open(), options.config ?? loaded()]);
+  const [db, config, crest] = await Promise.all([
+    options.db ?? open(),
+    options.config ?? loaded(),
+    options.crest !== undefined || options.db ? (options.crest ?? null) : connect(),
+  ]);
   const bus = options.bus ?? channel();
-  const keyring = new Keyring(db, bus);
+  const framed = options.framed ?? globalThis.self !== globalThis.top;
+  if (crest && framed) await adopt(db, crest, bus);
+  const keyring = new Keyring(db, bus, crest);
+  const popups = new Set<(nonce: string, state: PopupState) => void>();
   const now = options.now ?? Date.now;
   const listeners = new Set<Listener>();
   const policies = new Map<string, Policy>();
@@ -76,6 +90,14 @@ export async function start(options: Options = {}): Promise<Vault> {
     keyring,
     holder: new Holder(),
     bus,
+    crest,
+    heard(nonce, state) {
+      bus.post({ type: 'popup', nonce, state });
+      for (const listener of popups) listener(nonce, state);
+    },
+    onPopup(listener) {
+      popups.add(listener);
+    },
     now,
     policy: (ns) => policies.get(ns) ?? EMPTY,
     async loadPolicy(ns) {
@@ -166,7 +188,10 @@ export async function start(options: Options = {}): Promise<Vault> {
     if (message.type === 'changed') void reload(message.ns, message.parts);
     else if (message.type === 'scrub') vault.scrubbers.touch(message.ns);
     else if (message.type === 'event') vault.emit(message.ns, message.event);
-    else if (message.type !== 'popup') void keyring.receive(message);
+    else if (message.type === 'popup')
+      for (const listener of popups) listener(message.nonce, message.state);
+    else if (message.type === 'watch') void watch(vault, message.nonce);
+    else void keyring.receive(message);
   });
   vault.scrubbers = new Scrubbers(vault);
   onBump((ns) => {

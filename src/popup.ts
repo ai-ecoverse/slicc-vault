@@ -1,10 +1,11 @@
 import { random } from './bytes.ts';
-import type { PopupIntent, PopupState } from './contract.ts';
+import type { LockMode, PopupIntent, PopupState } from './contract.ts';
 import { button, field, h, prefersDark, themed } from './dom.ts';
 import { refusal } from './errors.ts';
 import { claim, drop, type Handoff } from './intents.ts';
 import { fromPassphrase, fromPrf, ITERATIONS, type Kek } from './keys.ts';
 import { WRONG_KEY } from './lock.ts';
+import { claimed, type Remote } from './mailbox.ts';
 import { enroll, evaluate } from './passkey.ts';
 import { start, type Vault } from './vault.ts';
 
@@ -32,23 +33,36 @@ export function strength(first: string, second: string): string {
   return '';
 }
 
+export interface Lock {
+  readonly locked: boolean;
+  readonly mode: LockMode;
+  readonly kek: Kek | null;
+  unlock(kek: CryptoKey): Promise<void>;
+  lock(): void | Promise<void>;
+  protect(kek: CryptoKey, info: Kek): Promise<void>;
+  unprotect(): Promise<void>;
+}
+
 export class Popup {
   readonly vault: Vault;
   readonly win: Window;
   readonly main: HTMLElement;
   handoff: Handoff | null = null;
+  remote: Remote | null = null;
+  lock: Lock;
   finished = false;
 
   constructor(vault: Vault, win: Window = window) {
     this.vault = vault;
     this.win = win;
+    this.lock = vault.keyring;
     this.main = h('main');
     win.document.body.classList.add('popup');
     const scheme = prefersDark(win);
     themed(win.document.body, {}, scheme.matches);
     scheme.addEventListener('change', () => themed(win.document.body, {}, scheme.matches));
     win.document.body.append(this.main);
-    win.addEventListener('pagehide', () => this.post('closed'));
+    win.addEventListener('pagehide', () => void this.post('closed'));
   }
 
   get ns(): string {
@@ -57,24 +71,29 @@ export class Popup {
 
   async boot(): Promise<void> {
     const key = this.win.location.hash.slice(1);
+    const crest = this.vault.crest;
     for (let tries = 0; key && !this.handoff && tries < CLAIM_TRIES; tries++) {
-      this.handoff = (await claim(this.vault.db, key, this.vault.now())) ?? null;
+      this.remote = crest ? ((await claimed(crest, key, this.vault.now())) ?? null) : null;
+      this.handoff =
+        this.remote?.posted ?? (await claim(this.vault.db, key, this.vault.now())) ?? null;
       if (!this.handoff) await sleep(100);
     }
-    this.post('opened');
+    if (this.remote) this.lock = this.remote;
+    void this.post('opened');
     if (this.handoff) void this.win.navigator.storage?.persist?.().catch(() => false);
     await this.route();
   }
 
-  post(state: PopupState): void {
+  async post(state: PopupState): Promise<void> {
     if (!this.handoff || this.finished) return;
     if (state !== 'opened') this.finished = true;
+    if (this.remote) return this.remote.post(state);
     this.vault.bus.post({ type: 'popup', nonce: this.handoff.nonce, state });
   }
 
   async finish(state: 'done' | 'cancelled'): Promise<void> {
-    this.post(state);
-    if (this.handoff) await drop(this.vault.db, this.handoff.nonce);
+    await this.post(state);
+    if (this.handoff && !this.remote) await drop(this.vault.db, this.handoff.nonce);
     this.win.close();
   }
 
@@ -105,7 +124,7 @@ export class Popup {
       );
       return;
     }
-    if (this.vault.keyring.locked) return this.unlockView();
+    if (this.lock.locked) return this.unlockView();
     return this.intentView(this.handoff.intent);
   }
 
@@ -119,7 +138,7 @@ export class Popup {
     const after = async () => {
       if (this.handoff) await this.intentView(this.handoff.intent);
     };
-    const keyring = this.vault.keyring;
+    const keyring = this.lock;
     if (keyring.kek?.kind === 'passkey') {
       const kek = keyring.kek;
       this.frame(
@@ -196,7 +215,7 @@ export class Popup {
   }
 
   lockSection(error: HTMLElement): HTMLElement {
-    const keyring = this.vault.keyring;
+    const keyring = this.lock;
     const again = () => this.protectView();
     const run = (work: () => Promise<void>) => async () => {
       try {
@@ -238,8 +257,15 @@ export class Popup {
         button(
           'Lock now',
           () => {
-            keyring.lock();
-            void this.route();
+            void (async () => {
+              try {
+                await keyring.lock();
+              } catch (caught) {
+                show(error, caught);
+                return;
+              }
+              await this.route();
+            })();
           },
           'primary',
           'outline'
@@ -252,7 +278,7 @@ export class Popup {
   async protectWithPasskey(): Promise<void> {
     const enrolled = await enroll();
     const kek = await fromPrf(enrolled.output, enrolled.salt);
-    await this.vault.keyring.protect(kek, {
+    await this.lock.protect(kek, {
       kind: 'passkey',
       salt: enrolled.salt,
       credential: enrolled.credential,
@@ -263,7 +289,7 @@ export class Popup {
     const error = errorLine();
     const remove = async () => {
       try {
-        await this.vault.keyring.unprotect();
+        await this.lock.unprotect();
         this.protectView();
       } catch (caught) {
         show(error, caught);
@@ -305,7 +331,7 @@ export class Popup {
       try {
         const salt = random(16);
         const kek = await fromPassphrase(first.input.value, salt);
-        await this.vault.keyring.protect(kek, { kind: 'passphrase', salt, iterations: ITERATIONS });
+        await this.lock.protect(kek, { kind: 'passphrase', salt, iterations: ITERATIONS });
         first.input.value = '';
         second.input.value = '';
         this.protectView();

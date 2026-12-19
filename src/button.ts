@@ -1,7 +1,14 @@
 import { embedded } from './config.ts';
-import type { ButtonConfig, ButtonEvent, PopupIntent, VaultStatus } from './contract.ts';
+import type {
+  ButtonConfig,
+  ButtonEvent,
+  PopupIntent,
+  PopupState,
+  VaultStatus,
+} from './contract.ts';
 import { h, prefersDark, themed } from './dom.ts';
-import { hand, nonce } from './intents.ts';
+import { drop, hand, nonce } from './intents.ts';
+import { post, watch } from './mailbox.ts';
 import { start, type Vault } from './vault.ts';
 
 export const POPUP_FEATURES = 'popup,width=460,height=680';
@@ -64,20 +71,21 @@ export class VaultButton {
       if (space === ns) void this.render();
     });
     vault.keyring.listeners.add(() => void this.render());
-    vault.bus.listen((message) => {
-      if (message.type === 'popup' && this.pending.has(message.nonce)) {
-        const intent = this.pending.get(message.nonce) as PopupIntent;
-        if (message.state === 'opened') this.opened.add(message.nonce);
-        else this.pending.delete(message.nonce);
-        this.emit({ event: 'popup', intent, state: message.state });
-      }
-    });
+    vault.onPopup((key, state) => this.heard(key, state));
     prefersDark(win).addEventListener('change', () => void this.render());
   }
 
   readonly pending = new Map<string, PopupIntent>();
   readonly opened = new Set<string>();
   grace = OPEN_GRACE;
+
+  heard(key: string, state: PopupState): void {
+    const intent = this.pending.get(key);
+    if (!intent) return;
+    if (state === 'opened') this.opened.add(key);
+    else this.pending.delete(key);
+    this.emit({ event: 'popup', intent, state });
+  }
 
   emit(payload: Payload): void {
     this.win.parent.postMessage({ type: 'slicc-vault', v: 1, ...payload }, this.ns);
@@ -144,13 +152,21 @@ export class VaultButton {
     const intent = this.intent;
     if (!intent || this.element.disabled) return;
     const key = nonce();
-    await hand(this.vault.db, { nonce: key, ns: this.ns, intent, createdAt: this.vault.now() });
+    const handoff = { nonce: key, ns: this.ns, intent, createdAt: this.vault.now() };
+    const crest = this.vault.crest;
+    if (crest) await post(this.vault, crest, handoff);
+    else await hand(this.vault.db, handoff);
     this.pending.set(key, intent);
+    if (crest) {
+      this.vault.bus.post({ type: 'watch', nonce: key });
+      void watch(this.vault, key);
+    }
     const popup = this.win.open(`/popup.html#${key}`, `slicc-vault-${key}`, POPUP_FEATURES);
     if (popup) return;
     await new Promise((resolve) => setTimeout(resolve, this.grace));
     if (!this.pending.has(key) || this.opened.has(key)) return;
     this.pending.delete(key);
+    if (crest) await drop(this.vault.db, key);
     this.emit({ event: 'popup', intent, state: 'blocked' });
   }
 }

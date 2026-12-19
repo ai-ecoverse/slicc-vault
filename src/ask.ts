@@ -3,7 +3,7 @@ import { transact } from './db.ts';
 import { LOCKED, Refused, refusal } from './errors.ts';
 import { shown } from './exec.ts';
 import { alive } from './holders.ts';
-import { decrypt } from './keys.ts';
+import { type DataKey, decrypt } from './keys.ts';
 import type { Keyring } from './lock.ts';
 import { PAUSED } from './policy.ts';
 import { aad, audit, checkName, find, records, removed, state } from './records.ts';
@@ -168,7 +168,7 @@ export function ended(ctx: Context, entry: HumanRequest): Promise<HumanRequest> 
   });
 }
 
-export function unlocked(keyring: Keyring, ms = UNLOCK_WAIT): Promise<CryptoKey> {
+export function unlocked(keyring: Keyring, ms = UNLOCK_WAIT): Promise<DataKey> {
   if (keyring.key) return Promise.resolve(keyring.key);
   return new Promise((resolve, reject) => {
     const opened = () => {

@@ -8,7 +8,8 @@ export type Message =
   | { type: 'changed'; ns: string; parts: Part[] }
   | { type: 'scrub'; ns: string }
   | { type: 'event'; ns: string; event: VaultEvent }
-  | { type: 'popup'; nonce: string; state: PopupState };
+  | { type: 'popup'; nonce: string; state: PopupState }
+  | { type: 'watch'; nonce: string };
 
 export interface Channel {
   post(message: Message): void;
