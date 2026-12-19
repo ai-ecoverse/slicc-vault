@@ -1,5 +1,5 @@
 import type { ErrorCause, ExitName, Rule, Stamp } from './contract.ts';
-import { decrypt } from './keys.ts';
+import { type DataKey, decrypt } from './keys.ts';
 import { PAUSED, type Policy } from './policy.ts';
 import { aad, configEntry, entryNeeded, removed, rulesFor, type VaultRecord } from './records.ts';
 import {
@@ -52,7 +52,7 @@ export interface Inputs {
   records: VaultRecord[];
   policy: Policy;
   registered: Registered;
-  key: CryptoKey | null;
+  key: DataKey | null;
   now: number;
   holdsAnother(record: VaultRecord, value: string): Promise<boolean>;
 }

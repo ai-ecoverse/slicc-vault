@@ -3,7 +3,7 @@ import { request, transact } from './db.ts';
 import { Refused } from './errors.ts';
 import { checkExit } from './forward.ts';
 import { matches } from './inject.ts';
-import { decrypt } from './keys.ts';
+import { type DataKey, decrypt } from './keys.ts';
 import { type Policy, running } from './policy.ts';
 import {
   aad,
@@ -354,7 +354,7 @@ export class Sessions {
     return { values: Object.fromEntries(kept.map((h) => [h.record.placeholder, h.value])) };
   }
 
-  async record(ns: string, ask: Asked, handed: Handed[], key: CryptoKey): Promise<Handed[]> {
+  async record(ns: string, ask: Asked, handed: Handed[], key: DataKey): Promise<Handed[]> {
     const kept: Handed[] = [];
     await transact(this.vault.db, ['meta', 'records', 'audit'], 'readwrite', async (tx) => {
       const { policy, registered } = await policyIn(tx, ns);

@@ -3,6 +3,8 @@ import { random, text, utf8 } from './bytes.ts';
 export const ITERATIONS = 600000;
 const AES = { name: 'AES-GCM', length: 256 } as const;
 const KEK_INFO = utf8('slicc-vault/kek/1');
+const NONCE = 12;
+export const HELD = 'crest';
 
 export interface Sealed {
   iv: Uint8Array<ArrayBuffer>;
@@ -13,14 +15,31 @@ export type Kek =
   | { kind: 'passphrase'; salt: Uint8Array<ArrayBuffer>; iterations: number }
   | { kind: 'passkey'; salt: Uint8Array<ArrayBuffer>; credential: string };
 
+export interface Held {
+  seal(
+    plain: Uint8Array<ArrayBuffer>,
+    ad: Uint8Array<ArrayBuffer>
+  ): Promise<Uint8Array<ArrayBuffer>>;
+  open(
+    sealed: Uint8Array<ArrayBuffer>,
+    ad: Uint8Array<ArrayBuffer>
+  ): Promise<Uint8Array<ArrayBuffer>>;
+}
+
+export type DataKey = CryptoKey | Held;
+
 export type Keys = (
-  | { mode: 'auto'; dek: CryptoKey }
+  | { mode: 'auto'; dek: CryptoKey | typeof HELD }
   | { mode: Kek['kind']; wrapped: Sealed; kek: Kek }
 ) & { id: string };
 
 export interface Dek {
-  key: CryptoKey;
+  key: DataKey;
   id: string;
+}
+
+export function held(key: DataKey): key is Held {
+  return 'seal' in key;
 }
 
 export function generate(extractable: boolean): Promise<CryptoKey> {
@@ -75,7 +94,11 @@ export function unwrap(wrapped: Sealed, kek: CryptoKey, extractable = false): Pr
   );
 }
 
-export async function encrypt(dek: CryptoKey, value: string, aad: string): Promise<Sealed> {
+export async function encrypt(dek: DataKey, value: string, aad: string): Promise<Sealed> {
+  if (held(dek)) {
+    const sealed = await dek.seal(utf8(value), utf8(aad));
+    return { iv: sealed.slice(0, NONCE), data: sealed.slice(NONCE).buffer };
+  }
   const iv = random(12);
   const data = await crypto.subtle.encrypt(
     { name: 'AES-GCM', iv, additionalData: utf8(aad) },
@@ -85,7 +108,13 @@ export async function encrypt(dek: CryptoKey, value: string, aad: string): Promi
   return { iv, data };
 }
 
-export async function decrypt(dek: CryptoKey, sealed: Sealed, aad: string): Promise<string> {
+export async function decrypt(dek: DataKey, sealed: Sealed, aad: string): Promise<string> {
+  if (held(dek)) {
+    const joined = new Uint8Array(sealed.iv.byteLength + sealed.data.byteLength);
+    joined.set(sealed.iv);
+    joined.set(new Uint8Array(sealed.data), sealed.iv.byteLength);
+    return text(await dek.open(joined, utf8(aad)));
+  }
   const plain = await crypto.subtle.decrypt(
     { name: 'AES-GCM', iv: sealed.iv, additionalData: utf8(aad) },
     dek,

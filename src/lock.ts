@@ -1,8 +1,21 @@
 import { hex, random } from './bytes.ts';
 import type { LockMode } from './contract.ts';
-import { all, request, transact } from './db.ts';
+import { all, request, run, saved, transact } from './db.ts';
 import { Refused } from './errors.ts';
-import { type Dek, decrypt, encrypt, generate, type Kek, type Keys, unwrap, wrap } from './keys.ts';
+import {
+  type DataKey,
+  type Dek,
+  decrypt,
+  encrypt,
+  generate,
+  HELD,
+  type Held,
+  type Kek,
+  type Keys,
+  type Sealed,
+  unwrap,
+  wrap,
+} from './keys.ts';
 import { aad, type VaultRecord } from './records.ts';
 
 export type KeyMessage =
@@ -15,6 +28,16 @@ export interface Bus {
   post(message: KeyMessage): void;
 }
 
+export interface Snapshot {
+  mode: LockMode;
+  locked: boolean;
+  id: string;
+  kek: Kek | null;
+  wrapped: Sealed | null;
+}
+
+export type Crested = Held & { id: string };
+
 export async function loadKeys(db: IDBDatabase): Promise<Keys> {
   const fresh: Keys = { mode: 'auto', dek: await generate(false), id: hex(random(8)) };
   return transact(db, ['meta'], 'readwrite', async (tx) => {
@@ -26,10 +49,10 @@ export async function loadKeys(db: IDBDatabase): Promise<Keys> {
   });
 }
 
-async function reseal(
+export async function reseal(
   records: VaultRecord[],
-  from: CryptoKey,
-  to: CryptoKey
+  from: DataKey,
+  to: DataKey
 ): Promise<VaultRecord[]> {
   const resealed: VaultRecord[] = [];
   for (const record of records) {
@@ -56,7 +79,8 @@ export function unchanged(now: VaultRecord[], then: VaultRecord[]): boolean {
 export class Keyring {
   readonly db: IDBDatabase;
   readonly bus: Bus;
-  key: CryptoKey | null = null;
+  readonly crest: Crested | null;
+  key: DataKey | null = null;
   id = '';
   revision = 0;
   mode: LockMode = 'auto';
@@ -64,9 +88,10 @@ export class Keyring {
   private wrapped: Keys | null = null;
   listeners = new Set<() => void>();
 
-  constructor(db: IDBDatabase, bus: Bus) {
+  constructor(db: IDBDatabase, bus: Bus, crest: Crested | null = null) {
     this.db = db;
     this.bus = bus;
+    this.crest = crest;
   }
 
   get locked(): boolean {
@@ -80,7 +105,8 @@ export class Keyring {
     this.id = keys.id;
     if (keys.mode === 'auto') {
       this.kek = null;
-      this.set(keys.dek);
+      if (keys.dek !== HELD) this.set(keys.dek);
+      else if (this.crest) this.set(this.crest);
       return;
     }
     this.kek = keys.kek;
@@ -89,13 +115,26 @@ export class Keyring {
     this.emit();
   }
 
-  require(): CryptoKey {
+  require(): DataKey {
     if (!this.key) throw new Refused('EACCES', 'vault is locked: unlock it in the vault window');
     return this.key;
   }
 
   use(): Dek {
     return { key: this.require(), id: this.id };
+  }
+
+  snapshot(): Snapshot {
+    const wrapped = this.wrapped?.mode === 'auto' ? null : (this.wrapped?.wrapped ?? null);
+    return { mode: this.mode, locked: this.locked, id: this.id, kek: this.kek, wrapped };
+  }
+
+  accept(key: CryptoKey, id: string): void {
+    if (this.mode === 'auto' || id !== this.id) {
+      throw new Refused('EAGAIN', 'the vault changed while it was unlocked; try again');
+    }
+    this.set(key);
+    this.bus.post({ type: 'key', key });
   }
 
   async unlock(kek: CryptoKey): Promise<void> {
@@ -118,32 +157,39 @@ export class Keyring {
   }
 
   async protect(kek: CryptoKey, info: Kek): Promise<void> {
-    const from = this.require();
     const fresh = await generate(true);
-    const records = await transact(this.db, ['records'], 'readonly', (tx) =>
-      all<VaultRecord>(tx, 'records')
-    );
-    const resealed = await reseal(records, from, fresh);
     const keys: Keys = {
       mode: info.kind,
       wrapped: await wrap(fresh, kek),
       kek: info,
       id: hex(random(8)),
     };
-    const key = await unwrap(keys.wrapped, kek);
-    await this.commit(keys, resealed);
+    await this.rekey(await unwrap(keys.wrapped, kek), keys);
+  }
+
+  async rekey(key: DataKey, keys: Keys): Promise<void> {
+    const from = this.require();
+    const records = await transact(this.db, ['records'], 'readonly', (tx) =>
+      all<VaultRecord>(tx, 'records')
+    );
+    await this.commit(keys, await reseal(records, from, key));
     this.set(key);
-    this.bus.post({ type: 'keys', key });
+    this.bus.post(
+      keys.mode === 'auto' ? { type: 'keys' } : { type: 'keys', key: key as CryptoKey }
+    );
+    await saved(this.db);
   }
 
   async unprotect(): Promise<void> {
     const dek = this.require();
-    await this.commit({ mode: 'auto', dek, id: this.id }, null);
+    if (this.crest) return this.rekey(this.crest, { mode: 'auto', dek: HELD, id: this.crest.id });
+    await this.commit({ mode: 'auto', dek: dek as CryptoKey, id: this.id }, null);
     this.bus.post({ type: 'keys' });
+    await saved(this.db);
   }
 
   private async commit(keys: Keys, records: VaultRecord[] | null): Promise<void> {
-    await transact(this.db, ['meta', 'records'], 'readwrite', async (tx) => {
+    await run(this.db, ['meta', 'records'], 'readwrite', async (tx) => {
       if (records) {
         const now = await all<VaultRecord>(tx, 'records');
         if (!unchanged(now, records)) {
@@ -174,11 +220,11 @@ export class Keyring {
     }
     if (message.type === 'key' && this.mode !== 'auto') this.set(message.key);
     if (message.type === 'key?' && this.key && this.mode !== 'auto') {
-      this.bus.post({ type: 'key', key: this.key });
+      this.bus.post({ type: 'key', key: this.key as CryptoKey });
     }
   }
 
-  private set(key: CryptoKey): void {
+  private set(key: DataKey): void {
     this.key = key;
     this.emit();
   }

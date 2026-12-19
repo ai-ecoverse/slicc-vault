@@ -9,6 +9,13 @@ export interface Handoff {
   ns: string;
   intent: PopupIntent;
   createdAt: number;
+  own?: CryptoKey;
+  seen?: number;
+  heardAt?: number;
+}
+
+function since(handoff: Handoff): number {
+  return handoff.heardAt ?? handoff.createdAt;
 }
 
 export function nonce(): string {
@@ -19,8 +26,7 @@ export function hand(db: IDBDatabase, handoff: Handoff): Promise<void> {
   return transact(db, ['intents'], 'readwrite', async (tx) => {
     const store = tx.objectStore('intents');
     for (const old of await all<Handoff>(tx, 'intents')) {
-      if (handoff.createdAt - old.createdAt > INTENT_LIFETIME)
-        await request(store.delete(old.nonce));
+      if (handoff.createdAt - since(old) > INTENT_LIFETIME) await request(store.delete(old.nonce));
     }
     await request(store.put(handoff));
   });
@@ -29,7 +35,7 @@ export function hand(db: IDBDatabase, handoff: Handoff): Promise<void> {
 export function claim(db: IDBDatabase, key: string, now: number): Promise<Handoff | undefined> {
   return transact(db, ['intents'], 'readonly', async (tx) => {
     const found = (await request(tx.objectStore('intents').get(key))) as Handoff | undefined;
-    return found && now - found.createdAt <= INTENT_LIFETIME ? found : undefined;
+    return found && now - since(found) <= INTENT_LIFETIME ? found : undefined;
   });
 }
 
