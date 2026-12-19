@@ -3,7 +3,7 @@ import { type Carried, carry, pair, published, received } from './carry.ts';
 import type { LockMode, PopupState, VaultError } from './contract.ts';
 import type { Crest } from './crest.ts';
 import { Refused, refusal } from './errors.ts';
-import { claim, drop, type Handoff, hand, INTENT_LIFETIME } from './intents.ts';
+import { claim, drop, type Handoff, hand, INTENT_LIFETIME, since } from './intents.ts';
 import { generate, type Kek, type Keys, type Sealed, unwrap, wrap } from './keys.ts';
 import { type Keyring, type Snapshot, WRONG_KEY } from './lock.ts';
 
@@ -35,6 +35,8 @@ interface Answer {
   lock: Snapshot;
   error?: VaultError;
 }
+
+type Followed = Handoff & { pending?: Answer };
 
 export interface Watching {
   db: IDBDatabase;
@@ -84,8 +86,25 @@ async function answer(
   }
 }
 
+async function replied(
+  watching: Watching,
+  crest: Crest,
+  handoff: Followed,
+  answers: Answer[]
+): Promise<boolean> {
+  const pending = handoff.pending;
+  if (!pending || watching.now() - since(handoff) > ANSWER_WAIT) return true;
+  try {
+    await crest.write({ [slot('opener', handoff.nonce)]: [...answers, pending] });
+  } catch {
+    return false;
+  }
+  answers.push(pending);
+  return true;
+}
+
 async function follow(watching: Watching, crest: Crest, nonce: string): Promise<void> {
-  let handoff = await claim(watching.db, nonce, watching.now());
+  let handoff: Followed | undefined = await claim(watching.db, nonce, watching.now());
   if (!handoff?.own) return;
   const own = handoff.own;
   const replies = slot('opener', nonce);
@@ -104,11 +123,16 @@ async function follow(watching: Watching, crest: Crest, nonce: string): Promise<
       if (note.type === 'state') {
         watching.heard(nonce, note.state);
         finished ||= note.state !== 'opened';
-      } else {
-        answers.push(await answer(watching.keyring, note, own, nonce));
-        await crest.write({ [replies]: answers }).catch(() => {});
+      } else if (handoff.pending?.seq !== note.seq) {
+        const pending = await answer(watching.keyring, note, own, nonce);
+        handoff = { ...handoff, pending, heardAt: watching.now() };
+        await hand(watching.db, handoff);
       }
-      handoff = { ...handoff, seen: note.seq, heardAt: watching.now() };
+      if (!(await replied(watching, crest, handoff, answers))) {
+        last = null;
+        break;
+      }
+      handoff = { ...handoff, seen: note.seq, heardAt: watching.now(), pending: undefined };
       await hand(watching.db, handoff);
     }
   }
