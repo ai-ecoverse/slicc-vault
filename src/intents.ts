@@ -14,7 +14,7 @@ export interface Handoff {
   heardAt?: number;
 }
 
-function since(handoff: Handoff): number {
+export function since(handoff: Handoff): number {
   return handoff.heardAt ?? handoff.createdAt;
 }
 
