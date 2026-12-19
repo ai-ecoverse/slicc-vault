@@ -25,6 +25,13 @@ function fakeCrest() {
     };
     if (flag('popup') !== '1') return;
   }
+  if (framed && flag('null-open') === '1') {
+    const opening = window.open.bind(window);
+    window.open = (...args) => {
+      opening(...args);
+      return null;
+    };
+  }
   const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
   const unhex = (text) => Uint8Array.from(text.match(/../g), (pair) => Number.parseInt(pair, 16));
   const bytes = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
@@ -96,6 +103,9 @@ function fakeCrest() {
     note(call.op);
     if (flag('refuse') === '1') throw new Error('EACCES');
     if (flag('old') === '1' && !old.includes(call.op)) throw new Error('EINVAL');
+    if (!framed && flag('slow-popup') && call.op === 'get') {
+      await new Promise((resolve) => setTimeout(resolve, Number(flag('slow-popup'))));
+    }
     if (flag('fail-once') === call.op) {
       localStorage.removeItem('crest-fail-once');
       throw new Error('EIO');
@@ -519,4 +529,21 @@ test('NEGATIVE the lock button opens its window before it waits on Crest', async
   assert.ok(opened >= 0);
   assert.ok(calls.slice(opened + 1).includes('update'));
   assert.ok(!calls.slice(calls.lastIndexOf('list') + 1, opened).includes('update'));
+});
+
+test('NEGATIVE a lock window Crest opens without a handle to it, and late, is not reported blocked', async (t) => {
+  const page = await launch(t, {
+    offered: '1',
+    popup: '1',
+    'null-open': '1',
+    'slow-popup': '3500',
+  });
+  const manage = await openPopup(cdp, page, { kind: 'protect' }, 'Vault lock');
+  await manage.until(() => document.querySelector('main h1').textContent === 'Vault lock');
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 4000)));
+  const states = await page.evaluate(() =>
+    window.harness.buttonEvents.filter((e) => e.event === 'popup').map((e) => e.state)
+  );
+  assert.ok(states.includes('opened'));
+  assert.ok(!states.includes('blocked'));
 });

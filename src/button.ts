@@ -14,6 +14,7 @@ import { start, type Vault } from './vault.ts';
 export const POPUP_FEATURES = 'popup,width=460,height=680';
 export const INSET = 2;
 export const OPEN_GRACE = 3000;
+export const CREST_GRACE = 15000;
 
 type Payload = ButtonEvent extends infer E
   ? E extends unknown
@@ -78,6 +79,7 @@ export class VaultButton {
   readonly pending = new Map<string, PopupIntent>();
   readonly opened = new Set<string>();
   grace = OPEN_GRACE;
+  crestGrace = CREST_GRACE;
 
   heard(key: string, state: PopupState): void {
     const intent = this.pending.get(key);
@@ -163,7 +165,7 @@ export class VaultButton {
       void watch(this.vault, key);
     }
     if (popup) return;
-    await new Promise((resolve) => setTimeout(resolve, this.grace));
+    await new Promise((resolve) => setTimeout(resolve, crest ? this.crestGrace : this.grace));
     if (!this.pending.has(key) || this.opened.has(key)) return;
     this.pending.delete(key);
     this.emit({ event: 'popup', intent, state: 'blocked' });
