@@ -11,6 +11,7 @@ const VALUE = 'crest-value-kept-across-launches';
 const PASS = 'correct horse battery';
 const UNSAVED = 'the vault could not save this on the device; it goes when Crest quits';
 const EXPIRED = 'This window was idle too long: close it and open it again from SLICC';
+const UNANSWERED = "SLICC's vault didn't answer: keep SLICC open and try again";
 
 function fakeCrest() {
   if (window.webkit) return;
@@ -119,6 +120,14 @@ function fakeCrest() {
       localStorage.removeItem('crest-fail-once');
       throw new Error('EIO');
     }
+    const written = call.op === 'update' ? Object.entries(call.entries) : [];
+    const refusing = flag('fail-reply');
+    if (refusing && written.some(([name, value]) => name.startsWith('opener:') && value !== null)) {
+      if (refusing === 'once') localStorage.removeItem('crest-fail-reply');
+      note('unreplied');
+      throw new Error('EIO');
+    }
+    if (written.some(([name]) => name.startsWith('records:'))) note('records');
     const answer = await answers[call.op](call);
     if (forms.some((form) => JSON.stringify(answer ?? null).includes(form))) {
       localStorage.setItem('crest-leaked', call.op);
@@ -238,6 +247,11 @@ const mailbox = () =>
   );
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const noted = () => (localStorage.getItem('crest-calls') ?? '').trim().split(' ');
+const counted = (seen, what) => seen.filter((call) => call === what).length;
+const showing = (text) =>
+  document.body.textContent.includes(text) &&
+  [...document.querySelectorAll('.error')].every((line) => line.textContent === '');
 
 async function protect(page) {
   const manage = await openPopup(cdp, page, { kind: 'protect' }, 'Vault lock');
@@ -562,6 +576,62 @@ test('the lock popup keeps its hand-off while it is used, and says at once when 
   );
   assert.ok(Date.now() - asked < 10000);
   assert.equal((await page.evaluate(status)).locked, false);
+});
+
+test('a reply Crest failed to write once still reaches the lock popup, and each order runs once', async (t) => {
+  const page = await launch(t, { offered: '1', popup: '1' });
+  const made = await page.evaluate(put, 'ANSWERED', VALUE);
+  const manage = await openPopup(cdp, page, { kind: 'protect' }, 'Vault lock');
+  const refused = async (label, text) => {
+    await manage.evaluate(offer, { 'fail-reply': 'once', calls: null });
+    await press(manage, label);
+    await manage.until(showing, text);
+    await manage.evaluate(sleep, 1000);
+    const seen = await manage.evaluate(noted);
+    assert.equal(counted(seen, 'unreplied'), 1);
+    return counted(seen, 'records');
+  };
+  await press(manage, 'Protect with a passphrase');
+  await typeInto(manage, '#passphrase', PASS);
+  await typeInto(manage, '#confirm', PASS);
+  assert.equal(await refused('Protect', 'Protected with a passphrase.'), 1);
+  assert.equal((await page.evaluate(status)).lock, 'passphrase');
+  assert.equal(await refused('Lock now', 'The vault is locked with a passphrase.'), 0);
+  assert.equal((await page.evaluate(status)).locked, true);
+  await typeInto(manage, '#passphrase', PASS);
+  await press(manage, 'Unlock');
+  await manage.until(() => document.body.textContent.includes('Protected with a passphrase.'));
+  await press(manage, 'Remove protection');
+  await manage.until(() => document.querySelector('main h1').textContent === 'Remove protection?');
+  assert.equal(
+    await refused('Remove protection', 'The vault unlocks by itself on this device.'),
+    1
+  );
+  const now = await page.evaluate(status);
+  assert.deepEqual([now.lock, now.locked], ['auto', false]);
+  assert.equal(await redacted(page, VALUE), made.placeholder);
+});
+
+test('NEGATIVE a reply Crest keeps refusing is dropped once the lock popup stops waiting for it', async (t) => {
+  const page = await launch(t, { offered: '1', popup: '1' });
+  await page.evaluate(put, 'UNHEARD', VALUE);
+  const manage = await protect(page);
+  await manage.evaluate(offer, { 'fail-reply': 'always', calls: null });
+  await press(manage, 'Lock now');
+  await page.until(async () => (await window.harness.call('status')).status.locked === true);
+  await manage.until(() => (localStorage.getItem('crest-calls') ?? '').includes('unreplied'));
+  await manage.evaluate(offer, { later: '31000' });
+  await manage.until(
+    (text) => [...document.querySelectorAll('.error')].some((line) => line.textContent === text),
+    UNANSWERED
+  );
+  await manage.evaluate(sleep, 1000);
+  const tried = counted(await manage.evaluate(noted), 'unreplied');
+  await manage.evaluate(sleep, 2000);
+  assert.equal(counted(await manage.evaluate(noted), 'unreplied'), tried);
+  await manage.evaluate(offer, { 'fail-reply': null });
+  await press(manage, 'Lock now');
+  await manage.until(showing, 'The vault is locked with a passphrase.');
 });
 
 test('a passkey with PRF protects and unlocks the vault through Crest', async (t) => {
