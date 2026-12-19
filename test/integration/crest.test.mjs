@@ -37,6 +37,15 @@ function fakeCrest() {
     localStorage.setItem('crest-key', hex(crypto.getRandomValues(new Uint8Array(32))));
     localStorage.setItem('crest-key-id', hex(crypto.getRandomValues(new Uint8Array(16))));
   }
+  const note = (what) =>
+    localStorage.setItem('crest-calls', `${localStorage.getItem('crest-calls') ?? ''} ${what}`);
+  if (framed) {
+    const opening = window.open.bind(window);
+    window.open = (...args) => {
+      note('window.open');
+      return opening(...args);
+    };
+  }
   const raw = localStorage.getItem('crest-key');
   const forms = [raw, text(unhex(raw))];
   const key = crypto.subtle.importKey('raw', unhex(raw), 'AES-GCM', false, ['encrypt', 'decrypt']);
@@ -84,7 +93,7 @@ function fakeCrest() {
   };
   const old = ['get', 'put', 'delete', 'list'];
   const postMessage = async (call) => {
-    localStorage.setItem('crest-calls', `${localStorage.getItem('crest-calls') ?? ''} ${call.op}`);
+    note(call.op);
     if (flag('refuse') === '1') throw new Error('EACCES');
     if (flag('old') === '1' && !old.includes(call.op)) throw new Error('EINVAL');
     if (flag('fail-once') === call.op) {
@@ -498,4 +507,16 @@ test('NEGATIVE a popup Crest gives no handler finds nothing to do', async (t) =>
     !(await page.evaluate(() => window.harness.buttonEvents)).some((e) => e.state === 'opened')
   );
   assert.equal((await atVault(page, mailbox)).length, 1);
+});
+
+test('NEGATIVE the lock button opens its window before it waits on Crest', async (t) => {
+  const page = await launch(t, { offered: '1', popup: '1' });
+  await atVault(page, () => localStorage.removeItem('crest-calls'));
+  await reopen(t, page);
+  await openPopup(cdp, page, { kind: 'protect' }, 'Vault lock');
+  const calls = (await atVault(page, () => localStorage.getItem('crest-calls'))).trim().split(' ');
+  const opened = calls.indexOf('window.open');
+  assert.ok(opened >= 0);
+  assert.ok(calls.slice(opened + 1).includes('update'));
+  assert.ok(!calls.slice(calls.lastIndexOf('list') + 1, opened).includes('update'));
 });

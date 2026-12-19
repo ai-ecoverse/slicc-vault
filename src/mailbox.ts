@@ -9,6 +9,7 @@ import { type Keyring, type Snapshot, WRONG_KEY } from './lock.ts';
 
 export const POLL = 250;
 export const ANSWER_WAIT = 30000;
+export const OPEN_WAIT = 30000;
 export const UNANSWERED = "SLICC's vault didn't answer: keep SLICC open and try again";
 
 export interface Posted {
@@ -94,6 +95,7 @@ async function follow(watching: Watching, crest: Crest, nonce: string): Promise<
   while (!finished && (await claim(watching.db, nonce, watching.now()))) {
     await sleep(POLL);
     const sealed = await crest.get(slot('popup', nonce)).catch(() => null);
+    if (sealed === null && watching.now() - handoff.createdAt > OPEN_WAIT) break;
     if (sealed === null || sealed === last) continue;
     last = sealed;
     const notes = (await crest.opened(slot('popup', nonce), sealed).catch(() => [])) as Note[];
