@@ -5,7 +5,16 @@ import { all, request, transact } from './db.ts';
 import { Refused } from './errors.ts';
 import { decrypt } from './keys.ts';
 import { type Policy, running } from './policy.ts';
-import { aad, audit, checkName, foreign, records, removed, type VaultRecord } from './records.ts';
+import {
+  aad,
+  audit,
+  checkName,
+  foreign,
+  records,
+  removed,
+  sameRecord,
+  type VaultRecord,
+} from './records.ts';
 import { policyIn } from './rules.ts';
 import type { Vault } from './vault.ts';
 
@@ -256,10 +265,12 @@ export class Exec {
     const policy = running(await this.vault.loadPolicy(ns));
     if (this.vault.keyring.locked)
       throw new Refused('EACCES', 'vault is locked: unlock it in the vault window');
-    const names = [...new Set([...ask.names, ...(ask.shellGrants ? policy.shells() : [])])];
     const held = new Map(
       (await records(this.vault.db, ns)).filter((r) => r.kind === 'secret').map((r) => [r.name, r])
     );
+    const shells = ask.shellGrants ? policy.shells() : [];
+    const own = shells.filter((name) => !foreign(held.get(name) ?? { name }, stamp.uid));
+    const names = [...new Set([...ask.names, ...own])];
     const answer: Record<string, boolean> = Object.create(null);
     for (const name of names) {
       const record = held.get(name);
@@ -333,6 +344,7 @@ export class Exec {
     if (!key) throw new Refused('EACCES', 'vault is locked: unlock it in the vault window');
     const held = await records(this.vault.db, ns);
     const values: Record<string, string> = Object.create(null);
+    const used: VaultRecord[] = [];
     for (const name of found.names) {
       const record = held.find((r) => r.kind === 'secret' && r.name === name) as
         | VaultRecord
@@ -342,8 +354,9 @@ export class Exec {
       if (other) throw new Refused('EACCES', `ticket refused: ${other}`, 'record-uid');
       if (expired(record, this.vault.now())) fail(`${name} expired`);
       values[name] = await decrypt(key, record.sealed, aad(record.ns, record.kind, record.name));
+      used.push(record);
     }
-    await this.mark(ns, found, JSON.stringify(accepted));
+    await this.mark(ns, found, JSON.stringify(accepted), used);
     return {
       values: Object.fromEntries(Object.entries(values)),
       placeholders: Object.fromEntries(
@@ -354,13 +367,20 @@ export class Exec {
     };
   }
 
-  async mark(ns: string, found: Ticket, print: string): Promise<void> {
-    await transact(this.vault.db, ['meta', 'audit'], 'readwrite', async (tx) => {
+  async mark(ns: string, found: Ticket, print: string, used: VaultRecord[]): Promise<void> {
+    await transact(this.vault.db, ['meta', 'records', 'audit'], 'readwrite', async (tx) => {
       const { policy, accepted } = await policyIn(tx, ns);
       if (JSON.stringify(accepted) !== print) {
         this.tickets.set(found.ticket, found);
         running(policy);
         throw new Refused('EACCES', 'ticket refused: the policy changed meanwhile');
+      }
+      const records = tx.objectStore('records');
+      for (const record of used) {
+        const now = (await request(records.get([ns, 'secret', record.name]))) as VaultRecord;
+        if (sameRecord(record, now)) continue;
+        this.tickets.set(found.ticket, found);
+        throw new Refused('EACCES', `ticket refused: ${record.name} changed meanwhile`);
       }
       const store = tx.objectStore('audit');
       for (const entry of await all<StoredReveal & { ticket: string }>(tx, 'audit', ns)) {

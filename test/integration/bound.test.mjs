@@ -179,6 +179,25 @@ test('exec hands a bound secret only to its uid, for the ticket and for the chil
   assert.equal(seen.split(EXEC).length, 2, 'the value reached only the one bound child');
 });
 
+test("shell grants skip another uid's bound secrets, which stay refused when named", async (t) => {
+  const { page } = await ready(t);
+  const theirs = await seal(page, 'THEIRS_KEY', 'fake-bound-theirs-0008', { uids: [1001] });
+  assert.match(theirs.placeholder, /^fnox_proxy_/, JSON.stringify(theirs));
+  const extra = '[exec]\nEXEC_KEY = { shell = true }\nTHEIRS_KEY = { shell = true }\n';
+  const set = await page.evaluate((list) => window.harness.policy(list), [attest(POLICY, extra)]);
+  assert.equal(set.accepted, true, JSON.stringify(set));
+  const ask = { shellGrants: true, path: '/bin/sh', argv: ['sh', '-c', 'deploy'], cwd: '/w' };
+  const shell = (uid, names) =>
+    sealed(page, { op: 'materialize', ...ask, ...(names ? { names } : {}) }, as(uid));
+  assert.deepEqual((await shell(1000)).real, { EXEC_KEY: true });
+  assert.deepEqual((await shell(1001)).real, { THEIRS_KEY: true });
+  assert.deepEqual((await shell(1000, ['THEIRS_KEY'])).error, {
+    code: 'EACCES',
+    message: 'THEIRS_KEY is bound to uid 1001',
+    cause: 'record-uid',
+  });
+});
+
 test('a session gets a bound secret only for its uid', async (t) => {
   const { page, placeholders } = await ready(t);
   const p = placeholders.MAIL_PASS;
@@ -255,10 +274,14 @@ const uidsOf = async (page, name) =>
   (await page.evaluate(() => window.harness.call('list'))).list.secrets.find((s) => s.name === name)
     .uids;
 
-test('an import keeps the binding of a name it replaces, and binds a name it creates', async (t) => {
+const shared = {};
+
+test('an import keeps the binding of a name it replaces', async (t) => {
   const { page, placeholders } = await ready(t);
   const p = placeholders.NTFY_TOKEN_U1000;
   const bundle = await exported(page);
+  shared.bundle = bundle;
+  shared.placeholder = p;
   await seal(page, 'NTFY_TOKEN_U1000', TOKEN, { uids: [1001] });
   const over = await imported(page, bundle, ['NTFY_TOKEN_U1000']);
   assert.deepEqual([over.imported.length, over.skipped], [1, []], JSON.stringify(over));
@@ -267,11 +290,16 @@ test('an import keeps the binding of a name it replaces, and binds a name it cre
   assert.equal(old.reply.refused?.cause, 'record-uid', JSON.stringify(old.reply));
   const now = await forward(page, p, as(1001));
   assert.deepEqual(now.reply.head.headers, [['Authorization', `Bearer ${TOKEN}`]]);
-  const fresh = await embedder(t);
-  await fresh.evaluate(() => window.harness.connect());
-  const made = await imported(fresh, bundle, ['NTFY_TOKEN_U1000']);
+});
+
+test("an import binds a name it creates to the backup's uids", async (t) => {
+  assert.ok(shared.bundle, 'the backup from the test before');
+  const page = await embedder(t);
+  await page.evaluate(() => window.harness.connect());
+  const made = await imported(page, shared.bundle, ['NTFY_TOKEN_U1000']);
   assert.deepEqual([made.imported.length, made.skipped], [1, []], JSON.stringify(made));
-  assert.deepEqual(await uidsOf(fresh, 'NTFY_TOKEN_U1000'), [1000]);
+  assert.equal(made.imported[0].placeholder, shared.placeholder);
+  assert.deepEqual(await uidsOf(page, 'NTFY_TOKEN_U1000'), [1000]);
 });
 
 test('a bound secret a root program re-sealed restores from its backup over itself', async (t) => {

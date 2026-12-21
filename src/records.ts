@@ -265,7 +265,7 @@ export function uidBinding(value: unknown, kind: RecordKind): { uids?: number[] 
   return { uids: [...new Set(value as number[])].sort((a, b) => a - b) };
 }
 
-export function foreign(record: VaultRecord, uid: unknown): string | null {
+export function foreign(record: Pick<VaultRecord, 'name' | 'uids'>, uid: unknown): string | null {
   if (!record.uids || record.uids.includes(uid as number)) return null;
   return `${record.name} is bound to uid ${record.uids.join(', ')}`;
 }
