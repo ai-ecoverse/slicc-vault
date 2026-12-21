@@ -470,3 +470,83 @@ test('a replace ask re-bound to another uid before Save leaves the value and ans
   const seen = await page.evaluate(() => JSON.stringify(window.harness.seen));
   assert.ok(!seen.includes(TYPED));
 });
+
+const asking = (page, name, uid) => sealed(page, { op: 'request', kind: 'value', name }, as(uid));
+
+const answering = (page, name, value, request) =>
+  page.evaluate((f) => window.harness.call('put', f), { name, value, request });
+
+const followed = (page, id, uid) => sealed(page, { op: 'status', id }, as(uid));
+
+test('a value request for a name bound to other uids is refused when it opens', async (t) => {
+  const { page, placeholders } = await ready(t);
+  for (const uid of [1001, 0]) {
+    const refused = await asking(page, 'NTFY_TOKEN_U1000', uid);
+    assert.deepEqual(
+      refused,
+      {
+        v: 1,
+        error: {
+          code: 'EACCES',
+          message: 'NTFY_TOKEN_U1000 is bound to uid 1000',
+          cause: 'record-uid',
+        },
+      },
+      JSON.stringify(uid)
+    );
+  }
+  const status = await page.evaluate(() => window.harness.call('status'));
+  assert.deepEqual(status.status.waiting, []);
+  const mine = await forward(page, placeholders.NTFY_TOKEN_U1000, as(1000));
+  assert.deepEqual(mine.reply.head.headers, [['Authorization', `Bearer ${TOKEN}`]]);
+});
+
+test('a value request re-bound to another uid before Save leaves the value and answers record-uid', async (t) => {
+  const { page, placeholders } = await ready(t);
+  const p = placeholders.NTFY_TOKEN_U1000;
+  const asked = await asking(page, 'NTFY_TOKEN_U1000', 1000);
+  assert.equal(asked.state, 'pending', JSON.stringify(asked));
+  await seal(page, 'NTFY_TOKEN_U1000', TOKEN, { uids: [1001] });
+  const error = {
+    code: 'EACCES',
+    message: 'NTFY_TOKEN_U1000 is bound to uid 1001',
+    cause: 'record-uid',
+  };
+  const put = await answering(page, 'NTFY_TOKEN_U1000', TYPED, asked.id);
+  assert.deepEqual(put.error, error, JSON.stringify(put));
+  assert.deepEqual(await followed(page, asked.id, 1000), { v: 1, error });
+  const status = await page.evaluate(() => window.harness.call('status'));
+  assert.deepEqual(status.status.waiting, []);
+  const { audit } = await page.evaluate(() => window.harness.call('audit', { limit: 20 }));
+  assert.equal(
+    audit.some((e) => e.request === asked.id),
+    false
+  );
+  assert.deepEqual(await uidsOf(page, 'NTFY_TOKEN_U1000'), [1001]);
+  const kept = await forward(page, p, as(1001));
+  assert.deepEqual(kept.reply.head.headers, [['Authorization', `Bearer ${TOKEN}`]]);
+  const seen = await page.evaluate(() => JSON.stringify(window.harness.seen));
+  assert.ok(!seen.includes(TYPED));
+});
+
+test('a value request saves over a bound secret for its uid, and one for an unbound name works', async (t) => {
+  const { page, placeholders } = await ready(t);
+  const p = placeholders.NTFY_TOKEN_U1000;
+  const mine = await asking(page, 'NTFY_TOKEN_U1000', 1000);
+  assert.equal(mine.state, 'pending', JSON.stringify(mine));
+  const put = await answering(page, 'NTFY_TOKEN_U1000', TYPED, mine.id);
+  assert.equal(put.placeholder, p, JSON.stringify(put));
+  const done = await followed(page, mine.id, 1000);
+  assert.deepEqual([done.state, done.placeholder], ['done', p], JSON.stringify(done));
+  assert.deepEqual(await uidsOf(page, 'NTFY_TOKEN_U1000'), [1000]);
+  const filled = await forward(page, p, as(1000));
+  assert.deepEqual(filled.reply.head.headers, [['Authorization', `Bearer ${TYPED}`]]);
+  const free = await seal(page, 'FREE_KEY', 'fake-unbound-kept-0010');
+  const theirs = await asking(page, 'FREE_KEY', 1001);
+  assert.equal(theirs.state, 'pending', JSON.stringify(theirs));
+  const made = await answering(page, 'FREE_KEY', 'fake-unbound-typed-0009', theirs.id);
+  assert.equal(made.placeholder, free.placeholder, JSON.stringify(made));
+  const ended = await followed(page, theirs.id, 1001);
+  assert.deepEqual([ended.state, ended.placeholder], ['done', free.placeholder]);
+  assert.equal(await uidsOf(page, 'FREE_KEY'), undefined);
+});

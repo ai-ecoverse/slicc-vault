@@ -175,7 +175,7 @@ A program holds only the placeholder. The vault fills the value in at one of thr
 - **Exec** (`fnox exec`). fnox gets a 30-second ticket for the exact program, arguments and directory. When the kernel starts the child, the vault hands over the values only if the `[exec]` grant still allows that program, and for `true` only if no non-root user can change it.
 - **Sessions** (TLS the kernel terminates: http1, SMTP and Postgres). Once per verified session, the vault hands the kernel's TLS writer the values its session rules allow.
 
-A secret bios sealed with `uids` is bound to those kernel users. Forward, `test`, exec, sessions and an `ask` that reveals or replaces the value then work only for a caller with one of those uids; anyone else gets `record-uid`, root included. A program of another uid can't re-seal the name or take it over with a kernel OAuth grant. The binding stays on every re-seal and import, and `list` shows it as `uids`.
+A secret bios sealed with `uids` is bound to those kernel users. Forward, `test`, exec, sessions, a `value` request and an `ask` that reveals or replaces the value then work only for a caller with one of those uids; anyone else gets `record-uid`, root included. A program of another uid can't re-seal the name or take it over with a kernel OAuth grant. The binding stays on every re-seal and import, and `list` shows it as `uids`.
 
 ## `/dev/sealed`, the vault side
 

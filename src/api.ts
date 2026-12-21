@@ -223,9 +223,23 @@ async function put(vault: Vault, ns: string, request: Fields): Promise<Fields> {
     now,
     ...bound,
     ...(pending ? { answers: { id: pending.id, clock: () => vault.now() } } : {}),
-  });
+  }).catch((error) => refused(vault, ns, pending, error));
   await vault.changed(ns, ['secrets', 'audit', 'requests']);
   return { ...result(vault, ns, record) };
+}
+
+async function refused(
+  vault: Vault,
+  ns: string,
+  pending: HumanRequest | null,
+  error: unknown
+): Promise<never> {
+  const answer = { error: refusal(error) };
+  if (pending && answer.error.cause === 'record-uid') {
+    await settle(vault.db, ns, pending.id, vault.now(), 'done', answer);
+    await vault.changed(ns, ['requests']);
+  }
+  throw error;
 }
 
 function optionalNumber(value: unknown, field: string): number | undefined {
