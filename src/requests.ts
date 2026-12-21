@@ -169,7 +169,7 @@ export function settle(
   id: string,
   now: number,
   to: 'done' | 'cancelled' | 'withdrawn',
-  placeholder?: string
+  answer?: Record<string, unknown>
 ): Promise<HumanRequest> {
   return transact(db, ['requests'], 'readwrite', async (tx) => {
     const store = tx.objectStore('requests');
@@ -180,7 +180,7 @@ export function settle(
     const settled: HumanRequest = {
       ...entry,
       state: to,
-      ...(placeholder ? { placeholder } : {}),
+      ...(answer ? { answer } : {}),
     };
     await request(store.put(settled));
     return settled;

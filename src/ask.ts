@@ -208,6 +208,7 @@ export async function held(ctx: Context, entry: HumanRequest): Promise<Fields> {
     await ctx.changed();
   }
   if (read.state !== 'done') return { state: read.state };
+  if (read.answer?.error) return { error: read.answer.error };
   return deliver(ctx, read);
 }
 
