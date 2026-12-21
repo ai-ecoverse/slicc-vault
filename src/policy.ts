@@ -205,6 +205,10 @@ export function parseRule(entry: TomlValue, index: number, warnings: string[]) {
     warnings.push(`${where}: paths must be a list of paths starting with /`);
     return null;
   }
+  if (entry.scheme !== undefined && (entry.scheme !== 'bearer' || entry.protocol !== undefined)) {
+    warnings.push(`${where}: scheme can only be "bearer", on a rule without a protocol`);
+    return null;
+  }
   const session = sessionFields(entry, where, warnings);
   if (!session) return null;
   const rule: Rule = {
@@ -213,6 +217,7 @@ export function parseRule(entry: TomlValue, index: number, warnings: string[]) {
     methods: methods.map((m) => m.toUpperCase()),
     paths,
     ...session,
+    ...(entry.scheme === 'bearer' ? { scheme: 'bearer' as const } : {}),
   };
   return { secret: entry.secret, rule };
 }
@@ -333,6 +338,7 @@ function ruleKey(secret: string, rule: Rule): string {
     position,
     port,
     trusted,
+    rule.scheme,
   ]);
 }
 

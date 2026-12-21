@@ -63,6 +63,9 @@ export async function reseal(
       const old = await decrypt(from, record.replaced.sealed, label);
       next.replaced = { ...record.replaced, sealed: await encrypt(to, old, label) };
     }
+    if (record.previous) {
+      next.previous = await encrypt(to, await decrypt(from, record.previous, label), label);
+    }
     resealed.push(next);
   }
   return resealed;

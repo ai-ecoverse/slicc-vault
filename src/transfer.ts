@@ -21,6 +21,7 @@ import {
   SOURCE,
   sealAll,
   state,
+  uidBinding,
   type VaultRecord,
 } from './records.ts';
 import type { Vault } from './vault.ts';
@@ -41,6 +42,7 @@ export interface Item {
   expiresAt?: number;
   rules?: string;
   bound?: Binding;
+  uids?: number[];
   invalid?: string;
 }
 
@@ -55,6 +57,7 @@ interface Bundled {
   provider?: string;
   server?: string;
   settings?: Record<string, string>;
+  uids?: number[];
 }
 
 function passphrase(value: unknown): string {
@@ -240,9 +243,12 @@ async function items(kind: ImportKind, bytes: Uint8Array, password: unknown): Pr
     }));
 }
 
-function bindingOf(entry: Bundled): Pick<Item, 'bound' | 'invalid'> {
+function bindingOf(entry: Bundled): Pick<Item, 'bound' | 'uids' | 'invalid'> {
   try {
-    return { bound: binding(entry.kind, entry as unknown as Record<string, unknown>) };
+    return {
+      bound: binding(entry.kind, entry as unknown as Record<string, unknown>),
+      ...uidBinding(entry.uids, entry.kind),
+    };
   } catch (error) {
     return { invalid: (error as Error).message };
   }
@@ -347,6 +353,7 @@ async function store(
           ...(item.expiresAt === undefined ? {} : { expiresAt: item.expiresAt }),
           ...(item.placeholder === undefined ? {} : { placeholder: item.placeholder }),
           ...item.bound,
+          ...(item.uids === undefined ? {} : { newUids: item.uids }),
         },
       ],
       { check() {}, validate: (tx) => managed(tx, ns, item) }
@@ -440,6 +447,7 @@ export async function exporter(vault: Vault, ns: string, req: Fields): Promise<F
       ...(record.provider === undefined ? {} : { provider: record.provider }),
       ...(record.server === undefined ? {} : { server: record.server }),
       ...(record.settings === undefined ? {} : { settings: record.settings }),
+      ...(record.uids === undefined ? {} : { uids: record.uids }),
     });
   }
   const bundle = await seal64(items, secret);
