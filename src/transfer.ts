@@ -353,7 +353,7 @@ async function store(
           ...(item.expiresAt === undefined ? {} : { expiresAt: item.expiresAt }),
           ...(item.placeholder === undefined ? {} : { placeholder: item.placeholder }),
           ...item.bound,
-          ...(item.uids === undefined ? {} : { uids: item.uids }),
+          ...(item.uids === undefined ? {} : { newUids: item.uids }),
         },
       ],
       { check() {}, validate: (tx) => managed(tx, ns, item) }

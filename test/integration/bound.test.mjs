@@ -229,6 +229,91 @@ test("another uid's program can't re-seal a bound name; root can, and the bindin
   assert.deepEqual(list.secrets.find((s) => s.name === 'NTFY_TOKEN_U1000').uids, [1000]);
 });
 
+const PASSPHRASE = 'fake bound backup passphrase';
+
+const exported = (page) =>
+  page.evaluate(async (passphrase) => {
+    const reply = await window.harness.call('export', { passphrase });
+    return btoa(String.fromCharCode(...reply.bundle));
+  }, PASSPHRASE);
+
+const imported = (page, bundle, names) =>
+  page.evaluate(
+    (b, passphrase, list) =>
+      window.harness.call('import', {
+        kind: 'bundle',
+        bytes: Uint8Array.from(atob(b), (c) => c.charCodeAt(0)),
+        password: passphrase,
+        pick: list.map((name) => ({ name, kind: 'secret' })),
+      }),
+    bundle,
+    PASSPHRASE,
+    names
+  );
+
+const uidsOf = async (page, name) =>
+  (await page.evaluate(() => window.harness.call('list'))).list.secrets.find((s) => s.name === name)
+    .uids;
+
+test('an import keeps the binding of a name it replaces, and binds a name it creates', async (t) => {
+  const { page, placeholders } = await ready(t);
+  const p = placeholders.NTFY_TOKEN_U1000;
+  const bundle = await exported(page);
+  await seal(page, 'NTFY_TOKEN_U1000', TOKEN, { uids: [1001] });
+  const over = await imported(page, bundle, ['NTFY_TOKEN_U1000']);
+  assert.deepEqual([over.imported.length, over.skipped], [1, []], JSON.stringify(over));
+  assert.deepEqual(await uidsOf(page, 'NTFY_TOKEN_U1000'), [1001]);
+  const old = await forward(page, p, as(1000));
+  assert.equal(old.reply.refused?.cause, 'record-uid', JSON.stringify(old.reply));
+  const now = await forward(page, p, as(1001));
+  assert.deepEqual(now.reply.head.headers, [['Authorization', `Bearer ${TOKEN}`]]);
+  const fresh = await embedder(t);
+  await fresh.evaluate(() => window.harness.connect());
+  const made = await imported(fresh, bundle, ['NTFY_TOKEN_U1000']);
+  assert.deepEqual([made.imported.length, made.skipped], [1, []], JSON.stringify(made));
+  assert.deepEqual(await uidsOf(fresh, 'NTFY_TOKEN_U1000'), [1000]);
+});
+
+test('a bound secret a root program re-sealed restores from its backup over itself', async (t) => {
+  const { page, placeholders } = await ready(t);
+  const value = 'tk_rootsealed000ntfy4000';
+  const root = await sealed(page, { op: 'seal', name: 'NTFY_TOKEN_U1000', value }, as(0));
+  assert.equal(root.placeholder, placeholders.NTFY_TOKEN_U1000);
+  const bundle = await exported(page);
+  const again = await imported(page, bundle, ['NTFY_TOKEN_U1000']);
+  assert.deepEqual([again.imported.length, again.skipped], [1, []], JSON.stringify(again));
+  assert.deepEqual(await uidsOf(page, 'NTFY_TOKEN_U1000'), [1000]);
+  const mine = await forward(page, placeholders.NTFY_TOKEN_U1000, as(1000));
+  assert.deepEqual(mine.reply.head.headers, [['Authorization', `Bearer ${value}`]]);
+});
+
+test("a cone can't take a bound name over with a kernel OAuth grant", async (t) => {
+  const { page, placeholders } = await ready(t);
+  const value = 'tk_rootsealed000ntfy5000';
+  await sealed(page, { op: 'seal', name: 'NTFY_TOKEN_U1000', value }, as(0));
+  const grant = await page.evaluate(
+    (req, stamp) => window.harness.call('sealed', { req, stamp, kernelOAuth: 1 }),
+    {
+      v: 1,
+      op: 'oauthGrant',
+      name: 'NTFY_TOKEN_U1000',
+      provider: 'example',
+      account: 'default',
+      accessToken: 'fake-bound-oauth-0006',
+      oauth: {
+        tokenUrl: 'https://idp.example.invalid/token',
+        clientId: 'fake-public-client',
+        authMethod: 'none',
+      },
+    },
+    { ...as(1001), groups: [27] }
+  );
+  assert.equal(grant.reply.error?.code, 'EEXIST', JSON.stringify(grant.reply));
+  assert.deepEqual(await uidsOf(page, 'NTFY_TOKEN_U1000'), [1000]);
+  const mine = await forward(page, placeholders.NTFY_TOKEN_U1000, as(1000));
+  assert.deepEqual(mine.reply.head.headers, [['Authorization', `Bearer ${value}`]]);
+});
+
 const requester = {
   kind: 'user',
   name: 'lars',

@@ -12,6 +12,7 @@ import { keyGuard, OAuthBudget, oauthError, oauthValues } from './oauth-control.
 import {
   checkName,
   checkValue,
+  foreign,
   type KernelOwnership,
   type MutationGuard,
   ownsGrant,
@@ -118,6 +119,7 @@ function manage(vault: Vault, ns: string, stamp: Stamp, record?: VaultRecord): v
   if (record && !record.kernelOAuth && record.source !== 'process' && stamp.uid !== 0) {
     throw new Refused('EEXIST', '');
   }
+  if (record && stamp.uid !== 0 && foreign(record, stamp.uid)) throw new Refused('EEXIST', '');
 }
 
 function immutable(before: KernelOwnership, oauth: KernelOAuthConfig): void {

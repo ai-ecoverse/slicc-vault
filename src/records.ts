@@ -196,6 +196,7 @@ export interface SealInput {
   lease?: Lease;
   kernelOAuth?: KernelOwnership;
   uids?: number[];
+  newUids?: number[];
   retain?: boolean;
   now: number;
 }
@@ -430,7 +431,7 @@ function requireBridgeUrl(input: Pick<VaultRecord, 'kind' | 'source' | 'url'>): 
 function guard(existing: VaultRecord | undefined, input: SealInput): void {
   requireBridgeUrl(input);
   if (!existing) return;
-  const other = input.source === 'process' && input.uid !== 0 && foreign(existing, input.uid);
+  const other = input.uid !== null && input.uid !== 0 && foreign(existing, input.uid);
   if (other) throw new Refused('EACCES', other, 'record-uid');
   if (input.kind === 'mcp' && input.source === 'process') {
     const mine =
@@ -485,7 +486,7 @@ function bound(existing: VaultRecord | undefined, input: SealInput): Partial<Vau
   const provider = input.provider ?? existing?.provider;
   const server = input.server ?? existing?.server;
   const settings = input.settings ?? existing?.settings;
-  const uids = input.uids ?? existing?.uids;
+  const uids = input.uids ?? (existing ? existing.uids : input.newUids);
   const bridge = input.source === 'process' && input.kind === 'mcp';
   if (input.url !== undefined) out.url = input.url;
   const kept =
