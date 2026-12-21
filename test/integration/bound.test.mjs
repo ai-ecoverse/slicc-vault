@@ -352,7 +352,7 @@ const requester = {
   stdin: 'tty',
 };
 
-test('an ask reveals a bound secret only to its uid, also when it is re-bound before Allow', async (t) => {
+test('an ask reveals or replaces a bound secret only for its uid, also when it is re-bound before Allow', async (t) => {
   const { page } = await ready(t);
   const { placeholder } = await seal(page, 'SHOWN_KEY', SHOWN, { uids: [1000] });
   const ask = { op: 'ask', name: 'SHOWN_KEY', reveal: true, requester };
@@ -364,6 +364,16 @@ test('an ask reveals a bound secret only to its uid, also when it is re-bound be
   });
   const plain = await sealed(page, { op: 'ask', name: 'SHOWN_KEY', requester }, as(1001));
   assert.equal(plain.placeholder, placeholder);
+  const replace = await sealed(
+    page,
+    { op: 'ask', name: 'SHOWN_KEY', replace: true, requester },
+    as(1001)
+  );
+  assert.deepEqual(replace.error, {
+    code: 'EACCES',
+    message: 'SHOWN_KEY is bound to uid 1000',
+    cause: 'record-uid',
+  });
   const status = await page.evaluate(() => window.harness.call('status'));
   assert.deepEqual(status.status.waiting, []);
   const id = await page.evaluate((r, s) => window.harness.hold({ v: 1, ...r }, s), ask, as(1000));

@@ -1,12 +1,23 @@
 import type { Requester, SealedReply, Stamp } from './contract.ts';
-import { transact } from './db.ts';
+import { request, transact } from './db.ts';
 import { LOCKED, Refused, refusal } from './errors.ts';
 import { shown } from './exec.ts';
 import { alive } from './holders.ts';
 import { type DataKey, decrypt } from './keys.ts';
 import type { Keyring } from './lock.ts';
 import { PAUSED } from './policy.ts';
-import { aad, audit, checkName, find, foreign, records, removed, state } from './records.ts';
+import {
+  aad,
+  audit,
+  checkName,
+  find,
+  foreign,
+  records,
+  removed,
+  sameRecord,
+  state,
+  type VaultRecord,
+} from './records.ts';
 import { create, current, get, type HumanRequest, settle, waiting } from './requests.ts';
 import type { Context } from './sealed.ts';
 
@@ -115,11 +126,9 @@ export async function askOp(ctx: Context, req: Fields, stamp: Stamp): Promise<Fi
       record: state(live, ctx.policy(), ctx.now()),
     };
   }
-  if (reveal) {
-    const other = found ? foreign(found, stamp.uid) : null;
-    if (other) throw new Refused('EACCES', other, 'record-uid');
-    await mayReveal(ctx, requester);
-  }
+  const other = found ? foreign(found, stamp.uid) : null;
+  if (other) throw new Refused('EACCES', other, 'record-uid');
+  if (reveal) await mayReveal(ctx, requester);
   const mode = live && reveal && !replace ? 'reveal' : 'enter';
   await withdrawOrphans(ctx);
   await ctx.holder.take();
@@ -223,8 +232,12 @@ async function deliver(ctx: Context, read: HumanRequest): Promise<Fields> {
   const key = await unlocked(ctx.keyring);
   const value = await decrypt(key, record.sealed, aad(record.ns, record.kind, record.name));
   const clean = (await ctx.clean()) as (text: string) => string;
-  await transact(ctx.db, ['audit'], 'readwrite', (tx) =>
-    audit(tx, ctx.ns, {
+  await transact(ctx.db, ['records', 'audit'], 'readwrite', async (tx) => {
+    const now = await request(tx.objectStore('records').get([ctx.ns, 'secret', record.name]));
+    if (!sameRecord(record, now as VaultRecord | undefined)) {
+      throw new Refused('EAGAIN', `${name} changed meanwhile; ask again`);
+    }
+    await audit(tx, ctx.ns, {
       type: 'reveal',
       name,
       uid: read.stamp.uid,
@@ -235,8 +248,8 @@ async function deliver(ctx: Context, read: HumanRequest): Promise<Fields> {
       requester: requester.kind,
       request: read.id,
       at: ctx.now(),
-    })
-  );
+    });
+  });
   await ctx.changed();
   return { ...done, value };
 }
