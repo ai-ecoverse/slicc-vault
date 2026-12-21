@@ -13,6 +13,7 @@ import {
   checkValue,
   configEntry,
   find,
+  foreign,
   MAX_PROVIDER,
   records,
   removed,
@@ -277,8 +278,15 @@ function requestFields(req: Fields): {
   throw new Refused('EINVAL', 'kind must be value, oauth, jerk-seal, jerk or unseal');
 }
 
+async function mayEnter(ctx: Context, name: string, stamp: Stamp): Promise<void> {
+  const found = await find(ctx.db, ctx.ns, 'secret', name);
+  const other = found ? foreign(found, stamp.uid) : null;
+  if (other) throw new Refused('EACCES', other, 'record-uid');
+}
+
 const requestOp: Handler = async (ctx, req, stamp) => {
   const fields = requestFields(req);
+  if (fields.kind === 'value') await mayEnter(ctx, fields.name as string, stamp);
   const managing = fields.kind === 'unseal' || (fields.kind === 'jerk' && fields.jop === 'create');
   const refused = managing && !mayManage(stamp, ctx.sudoGid());
   await withdrawOrphans(ctx);
@@ -324,6 +332,7 @@ function mcpStatus(
 
 const statusOp: Handler = async (ctx, req, stamp) => {
   const entry = await get(ctx.db, ctx.ns, req.id, stamp.uid);
+  if (entry.answer?.error) return { error: entry.answer.error };
   const now = ctx.now();
   const reply: Fields = {
     state: current(entry, now),

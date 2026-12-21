@@ -478,7 +478,10 @@ async function answered(
   if (entry.kind === 'enter' && existing && !removed(existing) && entry.replace !== true) {
     throw new Refused('EEXIST', `${input.name} already holds a value; replace it instead`);
   }
-  const other = entry.kind === 'ask' && existing && foreign(existing, (entry.stamp as Stamp).uid);
+  const other =
+    (entry.kind === 'ask' || entry.kind === 'value') &&
+    existing &&
+    foreign(existing, (entry.stamp as Stamp).uid);
   if (other) throw new Refused('EACCES', other, 'record-uid');
   const jerk = answers.jerk ? { jerk: answers.jerk } : {};
   await request(store.put({ ...entry, state: 'done', placeholder, sealedAt: updatedAt, ...jerk }));
