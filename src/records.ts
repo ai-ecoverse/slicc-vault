@@ -24,6 +24,7 @@ export const PLACEHOLDER = /^fnox_proxy_[0-9a-f]{24}$/;
 export const RESTORABLE = 30 * 24 * 60 * 60 * 1000;
 export const MIN_VALUE = 8;
 export const MAX_PROVIDER = 128;
+export const MAX_UIDS = 64;
 export const MAX_VALUES = 128 * 1024;
 export const FULL =
   'the values of this vault may total at most 128 KiB, removed ones until they are purged';
@@ -58,6 +59,8 @@ export interface VaultRecord {
   removedWith?: string;
   lease?: Lease;
   kernelOAuth?: KernelOwnership;
+  uids?: number[];
+  previous?: Sealed;
 }
 
 export interface KernelOwnership extends KernelOAuthIdentity {
@@ -192,6 +195,8 @@ export interface SealInput {
   answers?: Answers;
   lease?: Lease;
   kernelOAuth?: KernelOwnership;
+  uids?: number[];
+  retain?: boolean;
   now: number;
 }
 
@@ -230,7 +235,11 @@ export function checkValue(value: unknown): string {
 export function valueBytes(held: VaultRecord[]): number {
   const size = (sealed: Sealed) => sealed.data.byteLength - 16;
   return held.reduce(
-    (sum, r) => sum + size(r.sealed) + (r.replaced ? size(r.replaced.sealed) : 0),
+    (sum, r) =>
+      sum +
+      size(r.sealed) +
+      (r.replaced ? size(r.replaced.sealed) : 0) +
+      (r.previous ? size(r.previous) : 0),
     0
   );
 }
@@ -239,6 +248,25 @@ async function fits(tx: IDBTransaction, ns: string): Promise<void> {
   if (valueBytes(await all<VaultRecord>(tx, 'records', ns)) > MAX_VALUES) {
     throw new Refused('EINVAL', FULL);
   }
+}
+
+export function uidBinding(value: unknown, kind: RecordKind): { uids?: number[] } {
+  if (value === undefined) return {};
+  const valid =
+    kind === 'secret' &&
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.length <= MAX_UIDS &&
+    value.every((uid) => Number.isSafeInteger(uid) && uid >= 0);
+  if (!valid) {
+    throw new Refused('EINVAL', `uids is a list of 1 to ${MAX_UIDS} kernel user ids, for a secret`);
+  }
+  return { uids: [...new Set(value as number[])].sort((a, b) => a - b) };
+}
+
+export function foreign(record: VaultRecord, uid: unknown): string | null {
+  if (!record.uids || record.uids.includes(uid as number)) return null;
+  return `${record.name} is bound to uid ${record.uids.join(', ')}`;
 }
 
 export function removed(record: VaultRecord): boolean {
@@ -354,6 +382,7 @@ export function view(
     source: record.source,
     sourceDevice: device(record.source),
     ...shownBinding(record, clean),
+    ...(record.uids ? { uids: record.uids } : {}),
     domains: [...new Set(rules.map((rule) => rule.domain))],
     rules,
     ...(exits ? { exits } : {}),
@@ -401,6 +430,8 @@ function requireBridgeUrl(input: Pick<VaultRecord, 'kind' | 'source' | 'url'>): 
 function guard(existing: VaultRecord | undefined, input: SealInput): void {
   requireBridgeUrl(input);
   if (!existing) return;
+  const other = input.source === 'process' && input.uid !== 0 && foreign(existing, input.uid);
+  if (other) throw new Refused('EACCES', other, 'record-uid');
   if (input.kind === 'mcp' && input.source === 'process') {
     const mine =
       existing.source === 'process' && (input.uid === 0 || existing.sealedBy === input.uid);
@@ -454,6 +485,7 @@ function bound(existing: VaultRecord | undefined, input: SealInput): Partial<Vau
   const provider = input.provider ?? existing?.provider;
   const server = input.server ?? existing?.server;
   const settings = input.settings ?? existing?.settings;
+  const uids = input.uids ?? existing?.uids;
   const bridge = input.source === 'process' && input.kind === 'mcp';
   if (input.url !== undefined) out.url = input.url;
   const kept =
@@ -469,6 +501,8 @@ function bound(existing: VaultRecord | undefined, input: SealInput): Partial<Vau
   if (provider !== undefined) out.provider = provider;
   if (server !== undefined) out.server = server;
   if (settings !== undefined) out.settings = settings;
+  if (uids !== undefined) out.uids = uids;
+  if (input.retain && existing) out.previous = existing.sealed;
   return out;
 }
 

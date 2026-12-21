@@ -58,6 +58,8 @@ export type ErrorCause =
   | 'rule-domain'
   | 'rule-request'
   | 'rule-exit'
+  | 'rule-scheme'
+  | 'record-uid'
   | 'placeholder-repeated'
   | 'mcp-server'
   | 'exit-follows-redirects'
@@ -134,6 +136,7 @@ export interface Rule {
   anchors?: string[];
   pins?: string[];
   roots?: boolean;
+  scheme?: 'bearer';
 }
 
 export interface RefusedRule {
@@ -156,6 +159,7 @@ export interface SecretView {
   pinned?: true;
   replaced?: true;
   settings?: Record<string, string>;
+  uids?: number[];
   domains: string[];
   rules: Rule[];
   exits?: ExitName[];
@@ -702,6 +706,7 @@ export type Op =
       request?: string;
       jerk?: JerkResult;
       lease?: LeaseBinding;
+      uids?: number[];
     } & RecordBinding)
   | { op: 'forgetLease'; provider: string; lease: string; node: string }
   | { op: 'refresh'; name: string }

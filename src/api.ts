@@ -37,6 +37,7 @@ import {
   SOURCE,
   seal,
   state,
+  uidBinding,
   usableMcp,
   type VaultRecord,
   view,
@@ -437,6 +438,7 @@ async function sealFromPage(vault: Vault, ns: string, request: Fields): Promise<
   }
   const expiresAt = optionalNumber(request.expiresAt, 'expiresAt');
   const bound = binding(kind, request);
+  const uids = uidBinding(request.uids, kind);
   const lease = await leased(vault, ns, request, kind, value);
   const { record } = await seal(vault.db, vault.keyring.use(), {
     ns,
@@ -447,7 +449,9 @@ async function sealFromPage(vault: Vault, ns: string, request: Fields): Promise<
     uid: null,
     tag: null,
     now: vault.now(),
+    retain: true,
     ...bound,
+    ...uids,
     ...(expiresAt === undefined ? {} : { expiresAt }),
     ...(refresh === undefined ? {} : { refresh: refresh as string }),
     ...(oauth === undefined ? {} : { oauth }),

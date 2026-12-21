@@ -6,7 +6,7 @@ import { alive } from './holders.ts';
 import { type DataKey, decrypt } from './keys.ts';
 import type { Keyring } from './lock.ts';
 import { PAUSED } from './policy.ts';
-import { aad, audit, checkName, find, records, removed, state } from './records.ts';
+import { aad, audit, checkName, find, foreign, records, removed, state } from './records.ts';
 import { create, current, get, type HumanRequest, settle, waiting } from './requests.ts';
 import type { Context } from './sealed.ts';
 
@@ -115,7 +115,11 @@ export async function askOp(ctx: Context, req: Fields, stamp: Stamp): Promise<Fi
       record: state(live, ctx.policy(), ctx.now()),
     };
   }
-  if (reveal) await mayReveal(ctx, requester);
+  if (reveal) {
+    const other = found ? foreign(found, stamp.uid) : null;
+    if (other) throw new Refused('EACCES', other, 'record-uid');
+    await mayReveal(ctx, requester);
+  }
   const mode = live && reveal && !replace ? 'reveal' : 'enter';
   await withdrawOrphans(ctx);
   await ctx.holder.take();
@@ -213,6 +217,8 @@ async function deliver(ctx: Context, read: HumanRequest): Promise<Fields> {
   const fresh = read.mode === 'enter' ? read.sealedAt === record.updatedAt : read.allowed === true;
   if (!fresh) throw new Refused('EAGAIN', `${name} changed meanwhile; ask again`);
   const requester = read.requester as Requester;
+  const other = foreign(record, read.stamp.uid);
+  if (other) throw new Refused('EACCES', other, 'record-uid');
   await mayReveal(ctx, requester);
   const key = await unlocked(ctx.keyring);
   const value = await decrypt(key, record.sealed, aad(record.ns, record.kind, record.name));

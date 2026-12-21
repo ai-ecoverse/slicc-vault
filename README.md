@@ -66,6 +66,7 @@ The page ops people use most:
 | `list` | what Settings › Secrets shows: records, rules, exits and recent audit entries |
 | `put` | stores a value typed in Settings, as a `secret`, `model` key or `mcp` credential |
 | `enter` | asks the user to type a value in the value frame, so it never passes through the page |
+| `seal` | stores a value bios got itself, such as a token it minted. `uids: [1000]` binds a secret to those kernel users (see [How a value reaches a program](#how-a-value-reaches-a-program)). Re-sealing a name keeps its placeholder, and the value it replaces stays scrubbed until the next re-seal |
 | `remove`, `restore` | removes a record (kept 30 days, then deleted) or brings it back |
 | `policy` | hands the vault the attested policy files |
 | `import`, `export` | moves records in and out (see [Import and export](#import-and-export)) |
@@ -133,6 +134,7 @@ paths = ["/repos/**"]
 
 - A secret is `active` when its `[secrets]` entry holds the record's own placeholder and a rule names it; until then it's `inert`.
 - A rule names one exact host. `header` defaults to `authorization`; empty `methods` or `paths` mean any. In paths, `*` stays within a segment and `**` crosses segments. A broken rule is dropped with a warning; the rest still counts.
+- `scheme = "bearer"` fills the header only when its value is exactly `Bearer <placeholder>`. A Basic credential or any other form is refused with `rule-scheme`.
 - **Session rules** add `protocol` (`http1`, `smtp` or `pg`), `port` and, for smtp and pg, a `position` such as `auth-plain` or `scram-sha-256`. `anchors`, `pins` and `roots` say which certificates the session must be verified against.
 - A rule that could reach only model or MCP endpoints is dropped.
 
@@ -172,6 +174,8 @@ A program holds only the placeholder. The vault fills the value in at one of thr
 - **Forward** (HTTP). bios hands the vault each kernel request that carries a placeholder. The vault matches `[[proxy.rules]]` and `[exits]`, fills the rule's header (`Bearer …`, `token …` and `Basic` all work), and scrubs the response. Anything else is a `403` with a one-line reason.
 - **Exec** (`fnox exec`). fnox gets a 30-second ticket for the exact program, arguments and directory. When the kernel starts the child, the vault hands over the values only if the `[exec]` grant still allows that program, and for `true` only if no non-root user can change it.
 - **Sessions** (TLS the kernel terminates: http1, SMTP and Postgres). Once per verified session, the vault hands the kernel's TLS writer the values its session rules allow.
+
+A secret bios sealed with `uids` is bound to those kernel users. Forward, `test`, exec, sessions and `ask` reveals then work only for a caller with one of those uids; anyone else gets `record-uid`, root included. Another uid's program can't re-seal the name. The binding stays on every re-seal, and `list` shows it as `uids`.
 
 ## `/dev/sealed`, the vault side
 

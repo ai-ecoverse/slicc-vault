@@ -10,6 +10,7 @@ import {
   audit,
   configEntry,
   entryNeeded,
+  foreign,
   PLACEHOLDER,
   records,
   removed,
@@ -240,6 +241,8 @@ export class Sessions {
     if (!record) fail('a placeholder of no record of this vault');
     const name = record.name;
     if (record.kind !== 'secret') fail(`${name} isn't a secret`);
+    const other = foreign(record, ask.stamp.uid);
+    if (other) throw new Refused('EACCES', `session refused: ${other}`, 'record-uid');
     if (configEntry(record, policy)) {
       throw new Refused('EACCES', `session refused: ${entryNeeded(record)}`, 'config-entry');
     }

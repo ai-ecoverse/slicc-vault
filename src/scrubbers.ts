@@ -55,10 +55,11 @@ export class Scrubbers {
     if (!key) return cached?.scrubber ?? null;
     const held = await records(this.vault.db, ns);
     const sealed = held.flatMap((record) =>
-      [record.sealed, ...(record.replaced ? [record.replaced.sealed] : [])].map((blob) => ({
-        record,
-        blob,
-      }))
+      [
+        record.sealed,
+        ...(record.replaced ? [record.replaced.sealed] : []),
+        ...(record.previous ? [record.previous] : []),
+      ].map((blob) => ({ record, blob }))
     );
     const values = await Promise.all(
       sealed.map(async ({ record, blob }) => ({

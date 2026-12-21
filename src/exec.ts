@@ -5,7 +5,7 @@ import { all, request, transact } from './db.ts';
 import { Refused } from './errors.ts';
 import { decrypt } from './keys.ts';
 import { type Policy, running } from './policy.ts';
-import { aad, audit, checkName, records, removed, type VaultRecord } from './records.ts';
+import { aad, audit, checkName, foreign, records, removed, type VaultRecord } from './records.ts';
 import { policyIn } from './rules.ts';
 import type { Vault } from './vault.ts';
 
@@ -264,6 +264,8 @@ export class Exec {
     for (const name of names) {
       const record = held.get(name);
       if (!record) throw new Refused('ENOENT', `no record named ${name}`);
+      const other = foreign(record, stamp.uid);
+      if (other) throw new Refused('EACCES', other, 'record-uid');
       if (expired(record, this.vault.now()))
         throw new Refused('EACCES', `${name} expired; refreshing`);
       answer[name] = !removed(record) && real(policy, name, ask);
@@ -336,6 +338,8 @@ export class Exec {
         | VaultRecord
         | undefined;
       if (!record || removed(record)) continue;
+      const other = foreign(record, (req.stamp as Partial<Stamp>).uid);
+      if (other) throw new Refused('EACCES', `ticket refused: ${other}`, 'record-uid');
       if (expired(record, this.vault.now())) fail(`${name} expired`);
       values[name] = await decrypt(key, record.sealed, aad(record.ns, record.kind, record.name));
     }

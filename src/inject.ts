@@ -1,7 +1,15 @@
 import type { ErrorCause, ExitName, Rule, Stamp } from './contract.ts';
 import { type DataKey, decrypt } from './keys.ts';
 import { PAUSED, type Policy } from './policy.ts';
-import { aad, configEntry, entryNeeded, removed, rulesFor, type VaultRecord } from './records.ts';
+import {
+  aad,
+  configEntry,
+  entryNeeded,
+  foreign,
+  removed,
+  rulesFor,
+  type VaultRecord,
+} from './records.ts';
 import {
   AMBIGUOUS,
   holds,
@@ -205,6 +213,8 @@ class Injector {
           : `${name} isn't a secret the vault injects`
       );
     }
+    const other = foreign(record, this.input.owner.uid);
+    if (other) throw new Refusal('record-uid', other);
     if (record.expiresAt !== undefined && record.expiresAt <= this.input.now) {
       throw new Refusal('record-expired', `${name} expired; refreshing`);
     }
@@ -213,11 +223,14 @@ class Injector {
     return record;
   }
 
-  rule(record: VaultRecord, header: string): Rule {
+  rule(record: VaultRecord, header: string, bearer: boolean): Rule {
     const { policy, exit } = this.input;
     if (policy.paused()) throw new Refusal('policy-paused', PAUSED);
     const rules = rulesFor(record, policy).filter((rule) => rule.protocol === undefined);
-    const found = rules.find((rule) => matches(rule, this.method, this.host, this.path, header));
+    const fitting = rules.filter((rule) =>
+      matches(rule, this.method, this.host, this.path, header)
+    );
+    const found = fitting.find((rule) => rule.scheme !== 'bearer' || bearer);
     if (!found) {
       const domains = [...new Set(rules.map((rule) => rule.domain))];
       if (!rules.length && configEntry(record, policy))
@@ -229,6 +242,11 @@ class Injector {
         );
       if (!domains.includes(this.host))
         throw new Refusal('rule-domain', `${record.name} is only for ${domains.join(', ')}`);
+      if (fitting.length)
+        throw new Refusal(
+          'rule-scheme',
+          `${record.name} goes in ${header} only as Bearer <placeholder>`
+        );
       throw new Refusal(
         'rule-request',
         `${record.name} isn't allowed in ${header} for ${this.method} ${this.path}`
@@ -244,7 +262,12 @@ class Injector {
     return found;
   }
 
-  async substitute(text: string, header: string, kind: 'secret' | 'mcp'): Promise<string> {
+  async substitute(
+    text: string,
+    header: string,
+    kind: 'secret' | 'mcp',
+    basic = false
+  ): Promise<string> {
     let out = text;
     for (const placeholder of new Set(this.known(text))) {
       const record = this.record(placeholder, kind);
@@ -271,7 +294,8 @@ class Injector {
           `${record.name} isn't a credential of the MCP server ${this.server?.server}`
         );
       }
-      const rule = kind === 'secret' ? this.rule(record, header) : null;
+      const bearer = !basic && text === `Bearer ${placeholder}`;
+      const rule = kind === 'secret' ? this.rule(record, header, bearer) : null;
       if (!this.input.traits.manualRedirects) {
         throw new Refusal(
           'exit-follows-redirects',
@@ -309,10 +333,10 @@ class Injector {
     const colon = decoded.indexOf(':');
     const user = colon < 0 ? decoded : decoded.slice(0, colon);
     const pass = colon < 0 ? '' : decoded.slice(colon + 1);
-    const newUser = await this.substitute(user, header, kind);
+    const newUser = await this.substitute(user, header, kind, true);
     if (newUser.includes(':'))
       throw new Refusal('basic-user', "a substituted Basic user can't contain :");
-    const newPass = colon < 0 ? '' : await this.substitute(pass, header, kind);
+    const newPass = colon < 0 ? '' : await this.substitute(pass, header, kind, true);
     return `${match[1]}${base64(colon < 0 ? newUser : `${newUser}:${newPass}`)}`;
   }
 
