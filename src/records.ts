@@ -11,6 +11,7 @@ import type {
   RecordState,
   Rule,
   SecretView,
+  Stamp,
 } from './contract.ts';
 import { all, request, type Store, transact } from './db.ts';
 import { Refused } from './errors.ts';
@@ -462,7 +463,7 @@ async function answered(
   answers: Answers,
   placeholder: string,
   updatedAt: number,
-  live: boolean
+  existing: VaultRecord | undefined
 ): Promise<void> {
   const store = tx.objectStore('requests');
   const entry = (await request(store.get(answers.id))) as Record<string, unknown> | undefined;
@@ -474,9 +475,11 @@ async function answered(
   const kind = entry.kind === 'enter' ? entry.record : 'secret';
   const same = input.kind === kind && input.name === entry.name && input.source === 'settings';
   if (typed && !same) throw new Refused('EINVAL', `request ${answers.id} asks for another value`);
-  if (entry.kind === 'enter' && live && entry.replace !== true) {
+  if (entry.kind === 'enter' && existing && !removed(existing) && entry.replace !== true) {
     throw new Refused('EEXIST', `${input.name} already holds a value; replace it instead`);
   }
+  const other = entry.kind === 'ask' && existing && foreign(existing, (entry.stamp as Stamp).uid);
+  if (other) throw new Refused('EACCES', other, 'record-uid');
   const jerk = answers.jerk ? { jerk: answers.jerk } : {};
   await request(store.put({ ...entry, state: 'done', placeholder, sealedAt: updatedAt, ...jerk }));
 }
@@ -656,7 +659,7 @@ async function write(
   if (input.claim) await claim(store, input, input.claim, live);
   await request(store.put(record));
   if (input.answers) {
-    await answered(tx, input, input.answers, record.placeholder, record.updatedAt, !!live);
+    await answered(tx, input, input.answers, record.placeholder, record.updatedAt, existing);
   }
   await bump(tx, input.ns);
   const rotated = existing !== undefined && !removed(existing);

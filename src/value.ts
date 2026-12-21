@@ -6,7 +6,7 @@ import { Refused, refusal } from './errors.ts';
 import { alive } from './holders.ts';
 import { hand, nonce } from './intents.ts';
 import { checkValue, find, removed, seal, state } from './records.ts';
-import { allow, current, get, type HumanRequest } from './requests.ts';
+import { allow, current, get, type HumanRequest, settle } from './requests.ts';
 import { start, type Vault } from './vault.ts';
 
 export const INSET = 2;
@@ -268,11 +268,18 @@ export class ValueFrame {
       };
     } catch (error) {
       this.fail(error);
-      this.update();
+      if (refusal(error).cause === 'record-uid') await this.refuse(entry, error);
+      else this.update();
       return;
     }
     this.zero();
     await this.finish(sealed, ['secrets', 'audit', 'requests']);
+  }
+
+  async refuse(entry: HumanRequest, error: unknown): Promise<void> {
+    const answer = { error: refusal(error) };
+    await settle(this.vault.db, this.ns, entry.id, this.vault.now(), 'done', answer);
+    await this.vault.changed(this.ns, ['requests']);
   }
 
   async allow(): Promise<void> {

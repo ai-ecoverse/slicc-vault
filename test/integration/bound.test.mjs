@@ -404,3 +404,69 @@ test('an ask reveals or replaces a bound secret only for its uid, also when it i
   const seen = await page.evaluate(() => JSON.stringify(window.harness.seen));
   assert.ok(!seen.includes(SHOWN));
 });
+
+const TYPED = 'tk_typedreplace000ntfy6000';
+
+async function replacing(page, uid) {
+  const ask = { op: 'ask', name: 'NTFY_TOKEN_U1000', replace: true, requester };
+  const id = await page.evaluate((r, s) => window.harness.hold({ v: 1, ...r }, s), ask, as(uid));
+  const asked = await page.until(
+    (call) => window.harness.events.find((e) => e.event === 'asked' && e.call === call),
+    id
+  );
+  return { id, request: asked.request };
+}
+
+async function saved(page, { id, request }, value) {
+  await page.evaluate((r) => window.harness.value(r), request);
+  const frame = await cdp.target(/\/value\.html$/);
+  await frame.until(() => document.querySelector('input') !== null);
+  await frame.evaluate((v) => {
+    const input = document.querySelector('input');
+    input.value = v;
+    input.dispatchEvent(new Event('input'));
+  }, value);
+  await frame.until(() =>
+    [...document.querySelectorAll('button')].some((b) => b.textContent === 'Save' && !b.disabled)
+  );
+  await frame.evaluate(() => {
+    [...document.querySelectorAll('button')].find((b) => b.textContent === 'Save').click();
+  });
+  return page.until((call) => window.harness.replies[call], id);
+}
+
+test('a replace ask saves a new value over a bound secret for its uid', async (t) => {
+  const { page, placeholders } = await ready(t);
+  const p = placeholders.NTFY_TOKEN_U1000;
+  const answer = await saved(page, await replacing(page, 1000), TYPED);
+  assert.deepEqual([answer.state, answer.placeholder], ['done', p], JSON.stringify(answer));
+  assert.deepEqual(await uidsOf(page, 'NTFY_TOKEN_U1000'), [1000]);
+  const mine = await forward(page, p, as(1000));
+  assert.deepEqual(mine.reply.head.headers, [['Authorization', `Bearer ${TYPED}`]]);
+});
+
+test('a replace ask re-bound to another uid before Save leaves the value and answers record-uid', async (t) => {
+  const { page, placeholders } = await ready(t);
+  const p = placeholders.NTFY_TOKEN_U1000;
+  const asked = await replacing(page, 1000);
+  await seal(page, 'NTFY_TOKEN_U1000', TOKEN, { uids: [1001] });
+  const answer = await saved(page, asked, TYPED);
+  const message = 'NTFY_TOKEN_U1000 is bound to uid 1001';
+  assert.deepEqual(answer, { v: 1, error: { code: 'EACCES', message, cause: 'record-uid' } });
+  const told = await page.until(() => window.harness.valueEvents.find((e) => e.event === 'error'));
+  assert.deepEqual([told.code, told.message], ['EACCES', message]);
+  const gone = await page.until(() => window.harness.valueEvents.find((e) => e.event === 'gone'));
+  assert.deepEqual([gone.request, gone.state], [asked.request, 'done']);
+  const status = await page.evaluate(() => window.harness.call('status'));
+  assert.deepEqual(status.status.waiting, []);
+  const { audit } = await page.evaluate(() => window.harness.call('audit', { limit: 20 }));
+  assert.equal(
+    audit.some((e) => e.request === asked.request),
+    false
+  );
+  assert.deepEqual(await uidsOf(page, 'NTFY_TOKEN_U1000'), [1001]);
+  const kept = await forward(page, p, as(1001));
+  assert.deepEqual(kept.reply.head.headers, [['Authorization', `Bearer ${TOKEN}`]]);
+  const seen = await page.evaluate(() => JSON.stringify(window.harness.seen));
+  assert.ok(!seen.includes(TYPED));
+});
