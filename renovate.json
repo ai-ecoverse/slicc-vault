@@ -8,6 +8,19 @@
       "groupName": "pi-ai",
       "automerge": false,
       "labels": ["pi-ai-lockstep"]
+    },
+    {
+      "description": "The SLICC packages the vault only builds and tests with move in one PR. In PRs of their own they all changed package-lock.json and knocked each other out of the merge queue. jerk-oauth and slicc-scrub stay out: they ship in the vault, so their bumps are releases.",
+      "matchPackageNames": [
+        "@ai-ecoverse/slicc-cdp",
+        "@ai-ecoverse/slicc-kernel",
+        "@ai-ecoverse/slicc-shared-web",
+        "@ai-ecoverse/wasm-bash",
+        "@ai-ecoverse/wasm-coreutils",
+        "ai-ecoverse/slicc-shared-web"
+      ],
+      "groupName": "SLICC test packages",
+      "groupSlug": "slicc-test-packages"
     }
   ],
   "customManagers": [
