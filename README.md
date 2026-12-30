@@ -1,5 +1,7 @@
 # slicc-vault
 
+![Sliccy, a felt ice-cream cone, gets a numbered ticket at a cloakroom full of keys](https://raw.githubusercontent.com/ai-ecoverse/slicc-vault/main/docs/hero.webp)
+
 slicc-vault keeps SLICC's secrets away from the model. It is a small static site on its own origin, `vault.sliccy.ai`, that holds the sealed secrets, OAuth tokens and model and MCP credentials of SLICC seven. Programs and the agent only ever see placeholders like `fnox_proxy_0123456789abcdef01234567`. The vault puts the real value in at the last moment, only where a root-owned policy allows it, and scrubs every value out of what comes back.
 
 ## Why a separate origin
